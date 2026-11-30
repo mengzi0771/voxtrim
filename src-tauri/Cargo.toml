@@ -19,6 +19,9 @@ tauri-build = { version = "2.8.0", features = [] }
 tauri = { version = "2.13.0", features = [] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.145"
+# 系统原生凭据库：Windows Credential Manager / macOS Keychain（AGENTS.md 第 5.4 节红线）。
+# 仅开启目标平台的 native 后端，不引入任何 Linux 密钥环或加密后端依赖。
+keyring = { version = "3.6.3", features = ["windows-native", "apple-native"] }
 
 [profile.release]
 codegen-units = 1
