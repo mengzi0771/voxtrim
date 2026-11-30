@@ -22,6 +22,14 @@ serde_json = "1.0.145"
 # 系统原生凭据库：Windows Credential Manager / macOS Keychain（AGENTS.md 第 5.4 节红线）。
 # 仅开启目标平台的 native 后端，不引入任何 Linux 密钥环或加密后端依赖。
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native"] }
+# 异步运行时：驱动后续子进程管理与任务状态机（M2-02 起正式使用）。
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process", "sync", "time"] }
+# 生成 asset_id / job_id（UUID v4）
+uuid = { version = "1", features = ["v4"] }
+# 结构化日志，替代裸 println!；正式滚动文件日志留 M3 补齐。
+# 注意：`tracing` 的实际发布线为 0.1.x，仅 `tracing-subscriber` 为 0.3.x。
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [profile.release]
 codegen-units = 1

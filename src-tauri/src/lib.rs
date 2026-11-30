@@ -1,10 +1,12 @@
 //! VoxTrim Tauri v2 应用入口。
 //!
-//! 当前已落地（`M1-02`）：
+//! 当前已落地：
 //! * [`error`]：结构化 `AppError` / `ErrorCode`（16 个错误码）与唯一脱敏实现；
 //! * [`domain`]：核心领域与 IPC 数据契约（`camelCase` + 毫秒整数时间基准）；
-//! * [`config_store`]：`AppSettings` / `AppSettingsPatch` 与向后兼容默认值；
-//! * [`secrets`]：系统凭据常量与密钥掩码辅助。
+//! * [`config_store`]：`AppSettings` / `AppSettingsPatch` 与 `config.json` 持久化；
+//! * [`secrets`]：系统凭据读写封装与密钥掩码辅助；
+//! * [`env_check`]：Sidecar 查找与 LGPL 合规自检（`M1-03b`）；
+//! * [`commands`]：15 个 Tauri IPC 命令与冷启动清道夫（`M1-03b`）。
 //!
 //! 尚未实现（留待各自原子任务）：`media_io` / `vad_cut` / `subtitle` /
 //! `compress` / `task_runner` / `models`。
@@ -12,10 +14,27 @@
 //! 健壮性约束（AGENTS.md 第 6.1 节）：本文件及所有生产代码路径
 //! 严禁出现 `.unwrap()`、`.expect()`、`panic!()`、`todo!()`。
 
+pub mod commands;
 pub mod config_store;
 pub mod domain;
+pub mod env_check;
 pub mod error;
 pub mod secrets;
+
+/// 初始化结构化日志（`fmt` 输出到 stderr）。
+///
+/// v1 仅需最小可用日志；正式滚动文件日志（`app_log_dir`、单文件 5 MB 保留 3 份）
+/// 留待 `M3` 补齐。重复初始化失败（如测试环境已设置全局订阅者）时静默忽略。
+fn init_tracing() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+
+    // 已存在全局订阅者时 `try_init` 返回 Err，此处无需处理
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
 
 /// 构建并运行 Tauri 应用容器。
 ///
@@ -27,5 +46,32 @@ pub mod secrets;
 /// [`tauri::Error`]。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> Result<(), tauri::Error> {
-    tauri::Builder::default().run(tauri::generate_context!())
+    init_tracing();
+
+    tauri::Builder::default()
+        .setup(|app| {
+            // 冷启动清道夫：无条件清空 app_cache_dir/jobs/ 下的历史残留。
+            // 清理失败仅告警，绝不阻断启动。
+            let removed = commands::cold_start_scavenger(app.handle());
+            tracing::info!(removed, "VoxTrim 启动初始化完成");
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::check_environment,
+            commands::probe_media,
+            commands::release_asset,
+            commands::detect_vad_segments,
+            commands::render_audition_clip,
+            commands::start_job,
+            commands::cancel_job,
+            commands::list_models,
+            commands::download_model,
+            commands::cancel_model_download,
+            commands::delete_model,
+            commands::get_settings,
+            commands::update_settings,
+            commands::set_remote_api_key,
+            commands::reveal_in_folder,
+        ])
+        .run(tauri::generate_context!())
 }
