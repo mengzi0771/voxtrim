@@ -1,20 +1,161 @@
 /**
- * VoxTrim 最小可渲染占位界面。
+ * VoxTrim 应用根组件（`M1-04` UI 壳子）。
  *
- * 按 M1-01 脚手架边界：此处仅验证 React + Tailwind + 冷白实底工作区基线可正常渲染，
- * 不包含任何业务模块、状态管理或 IPC 调用（4+1 导航壳子留待 M1-04）。
+ * 职责边界：
+ * - 渲染 4+1 侧边导航壳子（[`SidebarShell`](@/components/layout/SidebarShell)）；
+ * - 启动时并行触发环境自检与设置加载；
+ * - 当 `envReport.gplViolation === true` 时展示全宽红色合规警告横幅；
+ * - 监听 `prefers-color-scheme`，按「设置主题 ∪ 系统偏好」同步 `<html>` 的 `dark` 类。
+ *
+ * **严禁**在此引入任何业务逻辑（媒体探测、任务调度、模型下载等）。
  */
+
+import { useEffect } from "react";
+import { TriangleAlert } from "lucide-react";
+
+import { SidebarShell } from "@/components/layout/SidebarShell";
+import {
+  subscribeReduceTransparencyPreference,
+  useAppStore,
+} from "@/stores/appStore";
+import type { ThemeMode } from "@/types/ipc";
+
+/** `ENV_GPL_VIOLATION` 对应的中文说明（对齐 spec 第 6.1 节 `user_message` 模板）。 */
+const GPL_VIOLATION_MESSAGE =
+  "检测到不合规的音视频组件构建，已停止运行以保障协议合规。";
+
+/** 系统深色偏好媒体查询。 */
+const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
+
+/**
+ * 依据「主题设置 ∪ 系统偏好」决定是否启用深色模式。
+ *
+ * `system` 跟随系统；`light` / `dark` 由用户显式指定。
+ */
+export function resolveIsDark(theme: ThemeMode, systemPrefersDark: boolean): boolean {
+  if (theme === "dark") {
+    return true;
+  }
+  if (theme === "light") {
+    return false;
+  }
+  return systemPrefersDark;
+}
+
+/** 读取系统深色偏好（环境不支持媒体查询时视为浅色）。 */
+function systemPrefersDark(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia(DARK_SCHEME_QUERY).matches;
+}
+
+/** 在 `<html>` 上增删 `dark` 类，驱动 Tailwind 深色模式。 */
+function applyDarkClass(isDark: boolean): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  document.documentElement.classList.toggle("dark", isDark);
+}
+
 function App() {
+  const activeWorkflow = useAppStore((state) => state.activeWorkflow);
+  const setActiveWorkflow = useAppStore((state) => state.setActiveWorkflow);
+  const envReport = useAppStore((state) => state.envReport);
+  const envError = useAppStore((state) => state.envError);
+  const loadEnvReport = useAppStore((state) => state.loadEnvReport);
+  const loadSettings = useAppStore((state) => state.loadSettings);
+  const settings = useAppStore((state) => state.settings);
+  const settingsError = useAppStore((state) => state.settingsError);
+  const reduceTransparency = useAppStore((state) => state.reduceTransparency);
+
+  // 启动自检与服务加载（并行）
+  useEffect(() => {
+    void loadEnvReport();
+    void loadSettings();
+  }, [loadEnvReport, loadSettings]);
+
+  // 系统「减弱透明」偏好变化监听
+  useEffect(() => {
+    return subscribeReduceTransparencyPreference();
+  }, []);
+
+  // 主题同步：设置主题 ∪ 系统 prefers-color-scheme
+  const theme: ThemeMode = settings?.theme ?? "system";
+
+  useEffect(() => {
+    applyDarkClass(resolveIsDark(theme, systemPrefersDark()));
+
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return () => {
+        /* 环境不支持媒体查询，无需清理 */
+      };
+    }
+
+    const query = window.matchMedia(DARK_SCHEME_QUERY);
+    const handler = (event: MediaQueryListEvent): void => {
+      applyDarkClass(resolveIsDark(theme, event.matches));
+    };
+
+    query.addEventListener("change", handler);
+    return () => {
+      query.removeEventListener("change", handler);
+    };
+  }, [theme]);
+
   return (
-    <main className="flex h-full flex-col items-center justify-center gap-3 bg-background text-foreground">
-      <h1 className="text-2xl font-semibold tracking-tight">VoxTrim</h1>
-      <p className="text-sm text-muted-foreground">
-        口播视频气口切除 · 字幕提取 · 视频瘦身
-      </p>
-      <p className="text-xs text-muted-foreground">
-        工程脚手架已就位（M1-01）
-      </p>
-    </main>
+    <SidebarShell
+      activeWorkflow={activeWorkflow}
+      onSelectWorkflow={setActiveWorkflow}
+      reduceTransparency={reduceTransparency}
+    >
+      {/* 合规警告横幅：全宽、红底，仅在检测到 GPL 违规时出现 */}
+      {envReport?.gplViolation === true && (
+        <div
+          role="alert"
+          className="flex w-full items-start gap-3 bg-red-600 px-6 py-3 text-white"
+        >
+          <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          <div className="flex flex-col gap-0.5">
+            <p className="text-sm font-semibold">
+              检测到 GPL 组件 · 音视频导出已阻断
+            </p>
+            <p className="text-xs leading-5 text-red-50">
+              {GPL_VIOLATION_MESSAGE}
+              错误码：ENV_GPL_VIOLATION
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* 自检/设置失败提示（非阻断） */}
+      {(envError !== null || settingsError !== null) && (
+        <div
+          role="status"
+          className="w-full border-b border-border bg-muted px-6 py-2 text-xs text-muted-foreground"
+        >
+          {envError !== null && <p>环境自检未完成：{envError}</p>}
+          {settingsError !== null && <p>设置加载失败：{settingsError}</p>}
+        </div>
+      )}
+
+      {/* 环境问题清单（待 M0-01 资产就位后应逐步消减） */}
+      {envReport !== null && envReport.issues.length > 0 && (
+        <div
+          role="status"
+          className="w-full border-b border-border bg-muted px-6 py-3"
+        >
+          <p className="mb-1 text-xs font-medium text-foreground">
+            环境自检发现 {envReport.issues.length} 项待处理问题
+          </p>
+          <ul className="list-inside list-disc space-y-0.5 text-xs leading-5 text-muted-foreground">
+            {envReport.issues.map((issue) => (
+              <li key={issue}>{issue}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </SidebarShell>
   );
 }
 
