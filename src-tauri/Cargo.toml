@@ -1,0 +1,28 @@
+[package]
+name = "voxtrim"
+version = "0.1.0"
+description = "VoxTrim —— 本地优先的口播视频切气口 / 字幕提取 / 视频瘦身桌面工具"
+authors = ["VoxTrim Contributors"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.92"
+
+# Tauri v2 需要库形态同时产出 rlib（供 bin 与集成测试）与 C 动态库/静态库（移动端预留）
+[lib]
+name = "voxtrim_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.0", features = [] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.145"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

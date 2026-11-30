@@ -8,11 +8,42 @@ dist/
 dist-ssr/
 .vite/
 *.local
+*.tsbuildinfo
 
 # Tauri 构建产物与临时目录
 src-tauri/target/
 src-tauri/WixTools/
 src-tauri/gen/schemas/
+
+# ---------------------------------------------------------------------------
+# 外部二进制 Sidecar 防线（AGENTS.md 第 5 节 / docs/plan.md 第 0.3 节）
+# M0-01 就位的 ffmpeg / ffprobe / sherpa-onnx-* 均为大体积可执行文件与动态库，
+# 严禁入库。仅放行占位说明文件（README.md / .gitkeep）。
+# ---------------------------------------------------------------------------
+src-tauri/binaries/*
+
+# 显式放行占位说明文件，保证空目录可被 Git 追踪
+!src-tauri/binaries/README.md
+!src-tauri/binaries/.gitkeep
+
+# 双保险：即使占位文件被误放行，也再次拦截各类可执行体与动态库
+src-tauri/binaries/*.exe
+src-tauri/binaries/*.dll
+src-tauri/binaries/*.dylib
+src-tauri/binaries/*.so
+src-tauri/binaries/*.node
+src-tauri/binaries/*-pc-windows-*
+src-tauri/binaries/*-apple-darwin
+src-tauri/binaries/*-unknown-linux-*
+src-tauri/binaries/*.pdb
+src-tauri/binaries/*.lib
+src-tauri/binaries/*.a
+
+# 模型权重与内置字体资源（体积大，按需下载或单独分发）
+src-tauri/models/
+src-tauri/resources/fonts/*.ttf
+src-tauri/resources/fonts/*.otf
+src-tauri/resources/fonts/*.ttc
 
 # 本地临时音视频样本、模型与缓存目录（符合 AGENTS.md 约定）
 tmp/
@@ -32,3 +63,9 @@ Thumbs.db
 desktop.ini
 *.swp
 *.swo
+
+# 测试与覆盖率产物
+coverage/
+*.lcov
+playwright-report/
+test-results/

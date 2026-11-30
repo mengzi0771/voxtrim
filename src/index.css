@@ -1,0 +1,90 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* 深色模式以 .dark 类驱动（配合后续跟随系统/手动切换需求） */
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * VoxTrim 设计令牌基线（AGENTS.md 第 4.2 节）
+ * —— 冷白实底工作区为默认基调；此处仅建立最小可用令牌，UI 壳子留待 M1-04。
+ */
+:root {
+  --radius: 0.75rem;
+
+  --background: oklch(0.995 0.001 250);
+  --foreground: oklch(0.21 0.02 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.21 0.02 260);
+  --muted: oklch(0.968 0.003 250);
+  --muted-foreground: oklch(0.5 0.015 260);
+  --border: oklch(0.915 0.006 255);
+  --primary: oklch(0.55 0.16 258);
+  --primary-foreground: oklch(0.99 0 0);
+  --ring: oklch(0.55 0.16 258);
+}
+
+.dark {
+  --background: oklch(0.22 0.008 260);
+  --foreground: oklch(0.96 0.003 260);
+  --card: oklch(0.26 0.008 260);
+  --card-foreground: oklch(0.96 0.003 260);
+  --muted: oklch(0.3 0.008 260);
+  --muted-foreground: oklch(0.72 0.01 260);
+  --border: oklch(0.34 0.008 260);
+  --primary: oklch(0.68 0.14 258);
+  --primary-foreground: oklch(0.18 0 0);
+  --ring: oklch(0.68 0.14 258);
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-ring: var(--ring);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family:
+      ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Noto Sans SC",
+      "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* 桌面端禁用文本选择拖拽高亮，保持外壳质感 */
+  body {
+    user-select: none;
+  }
+
+  /* 低配集显兜底：系统开启减弱透明时全局禁用模糊合成（AGENTS.md 第 5 节） */
+  @media (prefers-reduced-transparency: reduce) {
+    * {
+      backdrop-filter: none !important;
+    }
+  }
+}
