@@ -1,11 +1,21 @@
 //! VoxTrim Tauri v2 应用入口。
 //!
-//! M1-01 阶段仅搭建可编译、可启动的最小容器骨架：
-//! 尚未注册任何业务模块（`media_io` / `vad_cut` / `subtitle` / `compress` / `task_runner`）
-//! 与 IPC 命令，这些由 M1-02 起的原子任务逐步接入。
+//! 当前已落地（`M1-02`）：
+//! * [`error`]：结构化 `AppError` / `ErrorCode`（16 个错误码）与唯一脱敏实现；
+//! * [`domain`]：核心领域与 IPC 数据契约（`camelCase` + 毫秒整数时间基准）；
+//! * [`config_store`]：`AppSettings` / `AppSettingsPatch` 与向后兼容默认值；
+//! * [`secrets`]：系统凭据常量与密钥掩码辅助。
+//!
+//! 尚未实现（留待各自原子任务）：`media_io` / `vad_cut` / `subtitle` /
+//! `compress` / `task_runner` / `models`。
 //!
 //! 健壮性约束（AGENTS.md 第 6.1 节）：本文件及所有生产代码路径
 //! 严禁出现 `.unwrap()`、`.expect()`、`panic!()`、`todo!()`。
+
+pub mod config_store;
+pub mod domain;
+pub mod error;
+pub mod secrets;
 
 /// 构建并运行 Tauri 应用容器。
 ///
