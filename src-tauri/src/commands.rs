@@ -17,9 +17,10 @@
 //! * 凭据库故障**不得**让设置面板整体不可用 —— 按降级策略处理并记 `warn` 日志。
 
 use std::path::Path;
+use std::sync::Arc;
 
 use tauri::path::BaseDirectory;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 
 use crate::config_store::{self, AppSettings, AppSettingsPatch};
 use crate::domain::{
@@ -29,6 +30,9 @@ use crate::env_check;
 use crate::error::{AppError, ErrorCode};
 use crate::media_io;
 use crate::secrets;
+use crate::task_runner::{
+    BoxJobFuture, CancelReport, JobExecutor, JobRequest, TaskContext, TaskRunner,
+};
 
 /// 占位桩统一错误文案。
 const NOT_IMPLEMENTED: &str = "该功能尚未实现，将在后续任务中接入";
@@ -52,6 +56,13 @@ fn app_config_dir(app: &AppHandle) -> Result<std::path::PathBuf, AppError> {
     app.path()
         .app_config_dir()
         .map_err(|error| path_error("无法定位应用配置目录", &error))
+}
+
+/// 解析 `app_cache_dir`（对齐 `docs/spec.md` 第 7.1 节，与冷启动清道夫同源）。
+fn app_cache_dir(app: &AppHandle) -> Result<std::path::PathBuf, AppError> {
+    app.path()
+        .app_cache_dir()
+        .map_err(|error| path_error("无法定位应用缓存目录", &error))
 }
 
 // ---------------------------------------------------------------------------
@@ -249,25 +260,107 @@ pub async fn render_audition_clip(
 
 /// 启动后台单活任务（`M2-02` 接入）。
 ///
+/// 首个任务获得执行权，其余并发调用拿到结构化 `TASK_BUSY`。
+///
 /// # Errors
 ///
-/// 始终返回「尚未实现」错误。
+/// * 已有任务运行中或正在取消 → `TASK_BUSY`；
+/// * `job_id` 非法或作业目录创建失败 → `INTERNAL_IO_ERROR`。
 #[tauri::command]
-pub async fn start_job(request: TaskRequest) -> Result<String, AppError> {
-    let _ = request;
-    Err(not_implemented())
+pub async fn start_job(
+    app: AppHandle,
+    runner: State<'_, Arc<TaskRunner>>,
+    request: TaskRequest,
+) -> Result<String, AppError> {
+    let cache_root = app_cache_dir(&app)?;
+    let executor: Arc<dyn JobExecutor> = Arc::new(PipelineStageExecutor);
+    runner.start(
+        JobRequest::from_task_request(&request),
+        &cache_root,
+        executor,
+    )
 }
 
 /// 取消正在运行的任务（`M2-02` 接入）。
 ///
+/// `jobId` 必须与当前任务一致；无运行任务时幂等成功。
+///
 /// # Errors
 ///
-/// 始终返回「尚未实现」错误。
+/// * `jobId` 与其他任务不匹配 → `TASK_CANCELLED`；
+/// * 子进程未确认退出或作业目录清理失败 → `INTERNAL_IO_ERROR`（不谎报取消成功）。
 #[tauri::command]
-pub async fn cancel_job(job_id: String) -> Result<(), AppError> {
-    let _ = job_id;
-    Err(not_implemented())
+pub async fn cancel_job(
+    runner: State<'_, Arc<TaskRunner>>,
+    job_id: String,
+) -> Result<(), AppError> {
+    // 收尾不完整时 `cancel` 返回结构化错误，此处原样上抛供前端观察，
+    // 绝不吞掉 `unreleased_pids` / `cleanup_error`。
+    runner.cancel(&job_id).await.map(|_report: CancelReport| ())
 }
+
+// ---------------------------------------------------------------------------
+// 任务调度骨架（M2-02）
+// ---------------------------------------------------------------------------
+
+/// 每个模拟阶段的持续时间（总耗时约 1 秒，足够人工触发取消）。
+const MOCK_STAGE_DURATION: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// 本阶段的**调度骨架执行器**：只打通状态机、受管启动器与进度推流。
+///
+/// 它**不会**产出任何伪造的成片、字幕或成功结果：走完全部阶段后如实返回
+/// 「管线尚未实现」错误，避免让前端误以为媒体处理已经可用。
+/// 真实的切气口 / ASR / 压缩管线由 `M2-03`～`M3-01` 以新的
+/// [`JobExecutor`] 实现接入，直接复用 [`TaskContext`] 提供的
+/// 受管子进程启动器与进度上报器。
+#[derive(Debug, Default)]
+struct PipelineStageExecutor;
+
+impl JobExecutor for PipelineStageExecutor {
+    fn execute(&self, ctx: TaskContext) -> BoxJobFuture {
+        Box::pin(async move {
+            const STAGES: [(crate::domain::JobStage, f32, &str); 3] = [
+                (crate::domain::JobStage::Probing, 5.0, "正在校验素材信息..."),
+                (
+                    crate::domain::JobStage::PreparingMedia,
+                    15.0,
+                    "正在准备媒体...",
+                ),
+                (crate::domain::JobStage::Finalizing, 95.0, "正在收尾..."),
+            ];
+
+            // 令牌在循环外克隆一次，保证整个执行过程响应同一个取消信号
+            let cancel = ctx.cancel_token();
+
+            for (stage, percent, message) in STAGES {
+                ctx.reporter().report(stage, percent, message);
+
+                // 每个阶段都可被取消打断：这里响应 CancellationToken，
+                // 而不是用不可中断的 sleep 假装可取消。
+                tokio::select! {
+                    () = cancel.cancelled() => {
+                        return Err(AppError::new(
+                            ErrorCode::TaskCancelled,
+                            "任务已被取消",
+                        ));
+                    }
+                    () = tokio::time::sleep(MOCK_STAGE_DURATION) => {}
+                }
+            }
+
+            // 如实失败：本阶段不实现真实媒体管线，绝不伪造成功结果。
+            Err(AppError::with_message(
+                ErrorCode::InternalIoError,
+                "媒体处理管线尚未接入，本次任务仅验证调度与取消能力。",
+                "M2-02 只提供任务调度骨架；真实管线由 M2-03 起的执行器实现。",
+            ))
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 占位桩（M3 接入）
+// ---------------------------------------------------------------------------
 
 /// 列出全部模型状态（`M3-03` 接入）。
 ///

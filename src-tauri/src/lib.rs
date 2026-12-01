@@ -15,13 +15,19 @@
 //! 健壮性约束（AGENTS.md 第 6.1 节）：本文件及所有生产代码路径
 //! 严禁出现 `.unwrap()`、`.expect()`、`panic!()`、`todo!()`。
 
+use std::sync::Arc;
+
+use tauri::{Manager, WindowEvent};
+
 pub mod commands;
 pub mod config_store;
 pub mod domain;
 pub mod env_check;
 pub mod error;
 pub mod media_io;
+pub mod process_guard;
 pub mod secrets;
+pub mod task_runner;
 
 /// 初始化结构化日志（`fmt` 输出到 stderr）。
 ///
@@ -55,8 +61,47 @@ pub fn run() -> Result<(), tauri::Error> {
             // 冷启动清道夫：无条件清空 app_cache_dir/jobs/ 下的历史残留。
             // 清理失败仅告警，绝不阻断启动。
             let removed = commands::cold_start_scavenger(app.handle());
+            // 单活任务运行器：全局唯一，由 Tauri State 托管（M2-02）。
+            app.manage(Arc::new(task_runner::TaskRunner::for_app(
+                app.handle().clone(),
+            )));
             tracing::info!(removed, "VoxTrim 启动初始化完成");
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let runner = window
+                    .state::<Arc<task_runner::TaskRunner>>()
+                    .inner()
+                    .clone();
+                match runner.close_gate() {
+                    task_runner::CloseGate::Allow => {}
+                    task_runner::CloseGate::Wait => {
+                        // 取消流程已在收尾：继续保持阻止，避免重入
+                        api.prevent_close();
+                    }
+                    task_runner::CloseGate::StartCancel => {
+                        // 存在运行任务：先阻止关闭，再在异步任务里完成
+                        // 「取消 → 强杀 → wait → 清理 → 复位」，完成后再放行退出。
+                        // 严禁在主事件线程上 block_on 异步取消。
+                        api.prevent_close();
+                        let window = window.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let outcome = runner.cancel_active_for_close().await;
+                            if let Some(Err(error)) = outcome {
+                                tracing::warn!(
+                                    code = error.code.as_str(),
+                                    detail = %error.detail,
+                                    "窗口关闭前的任务取消未能完整成功，仍放行退出"
+                                );
+                            }
+                            if let Err(error) = window.close() {
+                                tracing::warn!(%error, "取消收尾后关闭窗口失败");
+                            }
+                        });
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::check_environment,

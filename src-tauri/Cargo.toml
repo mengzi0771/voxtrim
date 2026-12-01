@@ -15,6 +15,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2.8.0", features = [] }
 
+# 仅测试构建启用 Tauri 的 `test` feature：用 MockRuntime 真实派发一次事件，
+# 验证 `voxtrim://` 这类含 `:`/`/` 的事件名能被当前 Tauri 版本接受并投递
+# （整改项 4：不能只断言字符串相等）。该 feature 不进入生产构建。
+[dev-dependencies]
+tauri = { version = "2.13.0", features = ["test"] }
+
 [dependencies]
 tauri = { version = "2.13.0", features = [] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -23,13 +29,29 @@ serde_json = "1.0.145"
 # 仅开启目标平台的 native 后端，不引入任何 Linux 密钥环或加密后端依赖。
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native"] }
 # 异步运行时：驱动后续子进程管理与任务状态机（M2-02 起正式使用）。
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process", "sync", "time", "io-util"] }
+# 安全取消原语：`CancellationToken`（`rt` feature 即含 `sync` 与取消令牌）。
+tokio-util = { version = "0.7", features = ["rt"] }
 # 生成 asset_id / job_id（UUID v4）
 uuid = { version = "1", features = ["v4"] }
 # 结构化日志，替代裸 println!；正式滚动文件日志留 M3 补齐。
 # 注意：`tracing` 的实际发布线为 0.1.x，仅 `tracing-subscriber` 为 0.3.x。
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Win32 Job Object：取消时瞬时终止整棵 FFmpeg / 推理子进程树（M2-02）。
+# 仅 Windows 目标编译，macOS / 其他平台不引入该依赖。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+] }
+
+# Unix 进程组信号（killpg / SIGKILL）：取消时终止整棵子进程树（M2-02）。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 codegen-units = 1
