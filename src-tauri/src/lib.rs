@@ -7,10 +7,11 @@
 //! * [`secrets`]：系统凭据读写封装与密钥掩码辅助；
 //! * [`env_check`]：Sidecar 查找与 LGPL 合规自检（`M1-03b`）；
 //! * [`media_io`]：媒体探测、按需 VFR 规划、预览代理与 16kHz WAV 提取（`M2-01`）；
-//! * [`commands`]：15 个 Tauri IPC 命令与冷启动清道夫（`M1-03b` / `M2-01`）。
+//! * [`task_runner`]：单活状态机、受管进程树与进度节流（`M2-02`）；
+//! * [`vad_cut`]：Silero VAD 检测、分段合并/缓冲、试听切片与无爆音拼接（`M2-03`）；
+//! * [`commands`]：15 个 Tauri IPC 命令与冷启动清道夫（`M1-03b` / `M2-01`～`M2-03`）。
 //!
-//! 尚未实现（留待各自原子任务）：`vad_cut` / `subtitle` / `compress` /
-//! `task_runner` / `models`。
+//! 尚未实现（留待各自原子任务）：`subtitle` / `compress` / `models`。
 //!
 //! 健壮性约束（AGENTS.md 第 6.1 节）：本文件及所有生产代码路径
 //! 严禁出现 `.unwrap()`、`.expect()`、`panic!()`、`todo!()`。
@@ -28,6 +29,7 @@ pub mod media_io;
 pub mod process_guard;
 pub mod secrets;
 pub mod task_runner;
+pub mod vad_cut;
 
 /// 初始化结构化日志（`fmt` 输出到 stderr）。
 ///
@@ -65,6 +67,8 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(Arc::new(task_runner::TaskRunner::for_app(
                 app.handle().clone(),
             )));
+            // 进程内素材注册表：随进程生命周期，不落盘（M2-03）。
+            app.manage(Arc::new(vad_cut::MediaRegistry::new()));
             tracing::info!(removed, "VoxTrim 启动初始化完成");
             Ok(())
         })

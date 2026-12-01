@@ -26,13 +26,14 @@ use crate::config_store::{self, AppSettings, AppSettingsPatch};
 use crate::domain::{
     CutDetectConfig, CutSegment, EnvironmentReport, MediaAsset, ModelStatus, TaskRequest,
 };
-use crate::env_check;
+use crate::env_check::{self, BIN_FFMPEG};
 use crate::error::{AppError, ErrorCode};
 use crate::media_io;
 use crate::secrets;
 use crate::task_runner::{
     BoxJobFuture, CancelReport, JobExecutor, JobRequest, TaskContext, TaskRunner,
 };
+use crate::vad_cut::{self, MediaRegistry};
 
 /// 占位桩统一错误文案。
 const NOT_IMPLEMENTED: &str = "该功能尚未实现，将在后续任务中接入";
@@ -202,7 +203,7 @@ pub async fn reveal_in_folder(path: String) -> Result<(), AppError> {
 // 占位桩（M2 / M3 接入）
 // ---------------------------------------------------------------------------
 
-/// 探测媒体信息并创建素材工作区（`M2-01` 接入）。
+/// 探测媒体信息并创建素材工作区（`M2-01` 接入，`M2-03` 登记进程内注册表）。
 ///
 /// # Errors
 ///
@@ -213,67 +214,114 @@ pub async fn reveal_in_folder(path: String) -> Result<(), AppError> {
 /// * 预览代理生成失败 → `ENCODE_FAILED`；
 /// * 作业目录 IO 失败 → `INTERNAL_IO_ERROR`。
 #[tauri::command]
-pub async fn probe_media(app: AppHandle, path: String) -> Result<MediaAsset, AppError> {
-    media_io::probe_media_command(&app, &path).await
+pub async fn probe_media(
+    app: AppHandle,
+    registry: State<'_, Arc<MediaRegistry>>,
+    path: String,
+) -> Result<MediaAsset, AppError> {
+    let asset = media_io::probe_media_command(&app, &path).await?;
+    // 登记成功后才算「可用素材」：释放后立即失效，防止已释放素材启动任务
+    registry.register(asset.clone());
+    Ok(asset)
 }
 
-/// 释放素材对应的临时工作目录（`M2-01` 接入）。
+/// 释放素材对应的临时工作目录并注销注册表（`M2-01` / `M2-03`）。
 ///
-/// 只接受 `asset_id`，绝不接受任意文件系统路径；目录不存在时幂等成功。
+/// 只接受 `asset_id`，绝不接受任意文件系统路径；先注销再清理目录，
+/// 因此清理过程中该素材已无法被任何任务取用。目录不存在时幂等成功。
 ///
 /// # Errors
 ///
 /// `asset_id` 非法或目录删除失败时返回 `INTERNAL_IO_ERROR`。
 #[tauri::command]
-pub async fn release_asset(app: AppHandle, asset_id: String) -> Result<(), AppError> {
-    media_io::release_asset_command(&app, &asset_id).await
+pub async fn release_asset(
+    app: AppHandle,
+    registry: State<'_, Arc<MediaRegistry>>,
+    asset_id: String,
+) -> Result<(), AppError> {
+    // 先注销：即使后续磁盘清理失败，该素材也不能再启动任务
+    let released = registry.release(&asset_id);
+    media_io::release_asset_command(&app, &asset_id).await?;
+    if released.is_none() {
+        tracing::debug!(%asset_id, "释放了未登记的素材（可能已释放过）");
+    }
+    Ok(())
 }
 
 /// 运行 VAD 气口检测（`M2-03` 接入）。
 ///
 /// # Errors
 ///
-/// 始终返回「尚未实现」错误。
+/// * 素材未登记或已释放 → `MEDIA_NOT_FOUND`；
+/// * 视频无音轨 → `MEDIA_NO_AUDIO_STREAM`；
+/// * 缺少内置 VAD 组件 → `ENV_BINARY_MISSING`；
+/// * 缺少 Silero 模型 → `MODEL_MISSING`；
+/// * 16kHz WAV 提取或检测失败 → `ENCODE_FAILED`。
 #[tauri::command]
 pub async fn detect_vad_segments(
+    app: AppHandle,
+    registry: State<'_, Arc<MediaRegistry>>,
     asset_id: String,
     config: CutDetectConfig,
 ) -> Result<Vec<CutSegment>, AppError> {
-    let _ = (asset_id, config);
-    Err(not_implemented())
+    let asset = vad_cut::require_asset(&registry, &asset_id)?;
+    vad_cut::detect_vad_segments_command(&app, &asset, &config).await
 }
 
 /// 生成目标删减点的试听切片（`M2-03` 接入）。
 ///
+/// 返回切片文件的绝对路径，前端可直接交给 `<audio>` 播放。
+///
 /// # Errors
 ///
-/// 始终返回「尚未实现」错误。
+/// * 素材未登记或已释放 → `MEDIA_NOT_FOUND`；
+/// * 视频无音轨 → `MEDIA_NO_AUDIO_STREAM`；
+/// * 区间非法或越界 → `INTERNAL_IO_ERROR`；
+/// * 切片生成失败 → `ENCODE_FAILED`。
 #[tauri::command]
 pub async fn render_audition_clip(
+    app: AppHandle,
+    registry: State<'_, Arc<MediaRegistry>>,
     asset_id: String,
     start_ms: u64,
     end_ms: u64,
 ) -> Result<String, AppError> {
-    let _ = (asset_id, start_ms, end_ms);
-    Err(not_implemented())
+    let asset = vad_cut::require_asset(&registry, &asset_id)?;
+    vad_cut::render_audition_clip_command(&app, &asset, start_ms, end_ms).await
 }
 
-/// 启动后台单活任务（`M2-02` 接入）。
+/// 启动后台单活任务（`M2-02` 接入；`M2-03` 挂载单点气口切除）。
 ///
 /// 首个任务获得执行权，其余并发调用拿到结构化 `TASK_BUSY`。
 ///
 /// # Errors
 ///
 /// * 已有任务运行中或正在取消 → `TASK_BUSY`；
-/// * `job_id` 非法或作业目录创建失败 → `INTERNAL_IO_ERROR`。
+/// * `job_id` 非法或作业目录创建失败 → `INTERNAL_IO_ERROR`；
+/// * 素材未登记 → `MEDIA_NOT_FOUND`；
+/// * 内置 ffmpeg 缺失 → `ENV_BINARY_MISSING`。
 #[tauri::command]
 pub async fn start_job(
     app: AppHandle,
+    registry: State<'_, Arc<MediaRegistry>>,
     runner: State<'_, Arc<TaskRunner>>,
     request: TaskRequest,
 ) -> Result<String, AppError> {
     let cache_root = app_cache_dir(&app)?;
-    let executor: Arc<dyn JobExecutor> = Arc::new(PipelineStageExecutor);
+
+    // 仅当请求携带气口切除时走真实执行器；其余组合由占位骨架如实报错。
+    let executor: Arc<dyn JobExecutor> = if request.cut.is_some() {
+        let asset = vad_cut::require_asset(&registry, &request.asset_id)?;
+        let ffmpeg = env_check::resolve_sidecar(&app, BIN_FFMPEG)?;
+        Arc::new(CutJobExecutor {
+            request: request.clone(),
+            asset,
+            ffmpeg,
+        })
+    } else {
+        Arc::new(PipelineStageExecutor)
+    };
+
     runner.start(
         JobRequest::from_task_request(&request),
         &cache_root,
@@ -297,6 +345,30 @@ pub async fn cancel_job(
     // 收尾不完整时 `cancel` 返回结构化错误，此处原样上抛供前端观察，
     // 绝不吞掉 `unreleased_pids` / `cleanup_error`。
     runner.cancel(&job_id).await.map(|_report: CancelReport| ())
+}
+
+// ---------------------------------------------------------------------------
+// 单点「气口切除」执行器（M2-03）
+// ---------------------------------------------------------------------------
+
+/// 真实执行「气口切除」单点闭环的作业执行器。
+///
+/// 素材快照与 `ffmpeg` 绝对路径都在 IPC 层解析完成（[`crate::task_runner::TaskContext`]
+/// 不携带 `AppHandle`），执行期不再触碰任何全局 `PATH` 或环境变量。
+struct CutJobExecutor {
+    request: TaskRequest,
+    asset: MediaAsset,
+    ffmpeg: std::path::PathBuf,
+}
+
+impl JobExecutor for CutJobExecutor {
+    fn execute(&self, ctx: TaskContext) -> BoxJobFuture {
+        // 逐字段克隆，避免 future 借用 self 造成生命周期耦合
+        let request = self.request.clone();
+        let asset = self.asset.clone();
+        let ffmpeg = self.ffmpeg.clone();
+        Box::pin(async move { vad_cut::run_cut_job(ctx, &request, &asset, &ffmpeg).await })
+    }
 }
 
 // ---------------------------------------------------------------------------
