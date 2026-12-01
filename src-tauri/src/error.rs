@@ -131,35 +131,25 @@ impl ErrorCode {
             ErrorCode::MediaCorrupted => {
                 "文件已损坏或无法读取媒体信息，请尝试先用播放器修复后重试。"
             }
-            ErrorCode::MediaNoAudioStream => {
-                "该视频不包含音频轨道，无法进行气口识别或字幕提取。"
-            }
-            ErrorCode::ModelMissing => {
-                "尚未准备本地语音识别模型，请先前往“模型与设置”完成下载。"
-            }
+            ErrorCode::MediaNoAudioStream => "该视频不包含音频轨道，无法进行气口识别或字幕提取。",
+            ErrorCode::ModelMissing => "尚未准备本地语音识别模型，请先前往“模型与设置”完成下载。",
             ErrorCode::ModelDownloadFailed => {
                 "模型下载中断，已保留已下载进度，请检查网络或切换镜像源重试。"
             }
             ErrorCode::ModelChecksumMismatch => {
                 "模型文件校验失败，可能下载不完整或源异常，请重新下载。"
             }
-            ErrorCode::InferTimeout => {
-                "语音识别处理超时，建议关闭其他高负载应用或分段处理后重试。"
-            }
+            ErrorCode::InferTimeout => "语音识别处理超时，建议关闭其他高负载应用或分段处理后重试。",
             ErrorCode::InferRemoteAuthFailed => {
                 "外部 API 密钥无效或已过期，请在“模型与设置”中重新检查。"
             }
             ErrorCode::InferRemoteRateLimit => {
                 "外部 API 请求受限或额度不足，请稍后重试或切换回本地模型。"
             }
-            ErrorCode::EncodeFailed => {
-                "视频压制失败，请尝试切换导出路径或检查磁盘剩余空间。"
-            }
+            ErrorCode::EncodeFailed => "视频压制失败，请尝试切换导出路径或检查磁盘剩余空间。",
             ErrorCode::TaskBusy => "当前已有任务正在处理中，请等待完成或先取消当前任务。",
             ErrorCode::TaskCancelled => "任务已取消，临时文件已清理。",
-            ErrorCode::InternalIoError => {
-                "无法写入输出文件，请检查目标文件夹权限与磁盘剩余空间。"
-            }
+            ErrorCode::InternalIoError => "无法写入输出文件，请检查目标文件夹权限与磁盘剩余空间。",
         }
     }
 }
@@ -384,7 +374,11 @@ mod tests {
 
     #[test]
     fn error_code_covers_all_sixteen_codes() {
-        assert_eq!(ErrorCode::ALL.len(), 16, "必须 1:1 覆盖 spec 第 6.1 节 16 个错误码");
+        assert_eq!(
+            ErrorCode::ALL.len(),
+            16,
+            "必须 1:1 覆盖 spec 第 6.1 节 16 个错误码"
+        );
     }
 
     #[test]
@@ -421,15 +415,27 @@ mod tests {
     fn sanitize_masks_bearer_token() {
         let raw = "HTTP 401 from upstream: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig";
         let sanitized = sanitize_detail(raw);
-        assert!(!sanitized.contains("eyJhbGciOiJIUzI1NiJ9"), "原始 token 不得残留：{sanitized}");
-        assert!(sanitized.contains("Bearer ***"), "应保留 Bearer 前缀并掩码：{sanitized}");
-        assert!(sanitized.contains("HTTP 401 from upstream"), "普通文本不得受损：{sanitized}");
+        assert!(
+            !sanitized.contains("eyJhbGciOiJIUzI1NiJ9"),
+            "原始 token 不得残留：{sanitized}"
+        );
+        assert!(
+            sanitized.contains("Bearer ***"),
+            "应保留 Bearer 前缀并掩码：{sanitized}"
+        );
+        assert!(
+            sanitized.contains("HTTP 401 from upstream"),
+            "普通文本不得受损：{sanitized}"
+        );
     }
 
     #[test]
     fn sanitize_bearer_is_case_insensitive() {
         let sanitized = sanitize_detail("authorization: bearer sk-abc123def456ghi789");
-        assert!(!sanitized.contains("abc123def456ghi789"), "大小写变体同样必须脱敏：{sanitized}");
+        assert!(
+            !sanitized.contains("abc123def456ghi789"),
+            "大小写变体同样必须脱敏：{sanitized}"
+        );
         assert!(sanitized.contains("***"));
     }
 
@@ -437,15 +443,28 @@ mod tests {
     fn sanitize_masks_sk_key() {
         let raw = "openai client init failed: key=sk-proj-9fA8bC7dE6fG5hI4jK3l";
         let sanitized = sanitize_detail(raw);
-        assert!(!sanitized.contains("9fA8bC7dE6fG5hI4jK3l"), "sk- 密钥不得残留：{sanitized}");
-        assert!(sanitized.contains("sk-***"), "应保留 sk- 前缀并掩码：{sanitized}");
+        assert!(
+            !sanitized.contains("9fA8bC7dE6fG5hI4jK3l"),
+            "sk- 密钥不得残留：{sanitized}"
+        );
+        assert!(
+            sanitized.contains("sk-***"),
+            "应保留 sk- 前缀并掩码：{sanitized}"
+        );
     }
 
     #[test]
     fn sanitize_masks_api_key_assignment() {
-        let sanitized = sanitize_detail("request failed url=https://api.example.com?api_key=TOPSECRETVALUE123");
-        assert!(!sanitized.contains("TOPSECRETVALUE123"), "api_key 值不得残留：{sanitized}");
-        assert!(sanitized.contains("api_key=***"), "应保留键名并掩码：{sanitized}");
+        let sanitized =
+            sanitize_detail("request failed url=https://api.example.com?api_key=TOPSECRETVALUE123");
+        assert!(
+            !sanitized.contains("TOPSECRETVALUE123"),
+            "api_key 值不得残留：{sanitized}"
+        );
+        assert!(
+            sanitized.contains("api_key=***"),
+            "应保留键名并掩码：{sanitized}"
+        );
     }
 
     #[test]
@@ -456,17 +475,26 @@ mod tests {
 
     #[test]
     fn app_error_serializes_camel_case_and_screaming_code() {
-        let error = AppError::new(ErrorCode::EnvGplViolation, "ffmpeg -version 含 --enable-gpl");
+        let error = AppError::new(
+            ErrorCode::EnvGplViolation,
+            "ffmpeg -version 含 --enable-gpl",
+        );
         let value: serde_json::Value =
             serde_json::to_value(&error).expect("AppError 应可序列化为 JSON");
 
-        assert_eq!(value["code"], "ENV_GPL_VIOLATION", "code 必须为 SCREAMING_SNAKE_CASE");
+        assert_eq!(
+            value["code"], "ENV_GPL_VIOLATION",
+            "code 必须为 SCREAMING_SNAKE_CASE"
+        );
         assert_eq!(
             value["userMessage"],
             "检测到不合规的音视频组件构建，已停止运行以保障协议合规。"
         );
         assert_eq!(value["retryable"], false);
-        assert!(value.get("user_message").is_none(), "不得出现 snake_case 键名");
+        assert!(
+            value.get("user_message").is_none(),
+            "不得出现 snake_case 键名"
+        );
     }
 
     #[test]

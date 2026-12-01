@@ -1,11 +1,12 @@
 //! Tauri IPC 命令实现（对齐 `docs/spec.md` 第 3.1 节全部 15 个 Command）。
 //!
-//! # 本阶段（`M1-03b`）落地范围
+//! # 落地范围
 //!
 //! * **真实实现**：`check_environment`、`get_settings`、`update_settings`、
-//!   `set_remote_api_key`、`reveal_in_folder`，以及冷启动清道夫
+//!   `set_remote_api_key`、`reveal_in_folder`、`probe_media` 与 `release_asset`
+//!   （`M2-01` 接入 [`crate::media_io`]），以及冷启动清道夫
 //!   [`cold_start_scavenger`]。
-//! * **占位桩**：媒体探测、VAD、字幕、任务调度与模型管理相关的 10 个命令，
+//! * **占位桩**：VAD、字幕、任务调度与模型管理相关的 8 个命令，
 //!   统一返回 [`ErrorCode::InternalIoError`] 并附带明确的中文说明，
 //!   保证 IPC 签名完备、前端可先行对接（真实实现由 `M2`/`M3` 各原子任务接入）。
 //!
@@ -26,6 +27,7 @@ use crate::domain::{
 };
 use crate::env_check;
 use crate::error::{AppError, ErrorCode};
+use crate::media_io;
 use crate::secrets;
 
 /// 占位桩统一错误文案。
@@ -42,10 +44,7 @@ fn not_implemented() -> AppError {
 
 /// 把 Tauri 路径解析错误收敛为结构化 [`AppError`]。
 fn path_error(context: &str, error: &tauri::Error) -> AppError {
-    AppError::new(
-        ErrorCode::InternalIoError,
-        format!("{context}：{error}"),
-    )
+    AppError::new(ErrorCode::InternalIoError, format!("{context}：{error}"))
 }
 
 /// 解析 `app_config_dir`。
@@ -196,22 +195,27 @@ pub async fn reveal_in_folder(path: String) -> Result<(), AppError> {
 ///
 /// # Errors
 ///
-/// 始终返回「尚未实现」错误。
+/// * 文件不存在 → `MEDIA_NOT_FOUND`；
+/// * 后缀/容器不受支持 → `MEDIA_UNSUPPORTED`；
+/// * 内置二进制缺失 → `ENV_BINARY_MISSING`；
+/// * 探测失败或缺少媒体流 → `MEDIA_CORRUPTED`；
+/// * 预览代理生成失败 → `ENCODE_FAILED`；
+/// * 作业目录 IO 失败 → `INTERNAL_IO_ERROR`。
 #[tauri::command]
-pub async fn probe_media(path: String) -> Result<MediaAsset, AppError> {
-    let _ = path;
-    Err(not_implemented())
+pub async fn probe_media(app: AppHandle, path: String) -> Result<MediaAsset, AppError> {
+    media_io::probe_media_command(&app, &path).await
 }
 
 /// 释放素材对应的临时工作目录（`M2-01` 接入）。
 ///
+/// 只接受 `asset_id`，绝不接受任意文件系统路径；目录不存在时幂等成功。
+///
 /// # Errors
 ///
-/// 始终返回「尚未实现」错误。
+/// `asset_id` 非法或目录删除失败时返回 `INTERNAL_IO_ERROR`。
 #[tauri::command]
-pub async fn release_asset(asset_id: String) -> Result<(), AppError> {
-    let _ = asset_id;
-    Err(not_implemented())
+pub async fn release_asset(app: AppHandle, asset_id: String) -> Result<(), AppError> {
+    media_io::release_asset_command(&app, &asset_id).await
 }
 
 /// 运行 VAD 气口检测（`M2-03` 接入）。
@@ -281,10 +285,7 @@ pub async fn list_models() -> Result<Vec<ModelStatus>, AppError> {
 ///
 /// 始终返回「尚未实现」错误。
 #[tauri::command]
-pub async fn download_model(
-    model_id: String,
-    mirror_url: Option<String>,
-) -> Result<(), AppError> {
+pub async fn download_model(model_id: String, mirror_url: Option<String>) -> Result<(), AppError> {
     let _ = (model_id, mirror_url);
     Err(not_implemented())
 }

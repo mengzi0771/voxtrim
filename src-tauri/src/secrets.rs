@@ -245,8 +245,14 @@ mod tests {
 
     #[test]
     fn is_blank_secret_rejects_real_key() {
-        assert!(!is_blank_secret("sk-abcdefghijklmnop"), "真实密钥不得判定为空白");
-        assert!(!is_blank_secret("  sk-abc  "), "首尾空白包裹的密钥不得判定为空白");
+        assert!(
+            !is_blank_secret("sk-abcdefghijklmnop"),
+            "真实密钥不得判定为空白"
+        );
+        assert!(
+            !is_blank_secret("  sk-abc  "),
+            "首尾空白包裹的密钥不得判定为空白"
+        );
         assert!(!is_blank_secret("x"));
     }
 

@@ -236,9 +236,8 @@ pub fn load_settings(config_dir: &Path) -> Result<AppSettings, AppError> {
 ///
 /// 目录创建、临时文件写入或重命名失败时返回 [`AppError`]（`INTERNAL_IO_ERROR`）。
 pub fn save_settings(config_dir: &Path, settings: &AppSettings) -> Result<(), AppError> {
-    fs::create_dir_all(config_dir).map_err(|error| {
-        io_error("创建配置目录失败", config_dir, &error)
-    })?;
+    fs::create_dir_all(config_dir)
+        .map_err(|error| io_error("创建配置目录失败", config_dir, &error))?;
 
     let path = config_file_path(config_dir);
     let temp_path = config_dir.join(format!("{CONFIG_FILE_NAME}{TEMP_FILE_SUFFIX}"));
@@ -255,7 +254,8 @@ pub fn save_settings(config_dir: &Path, settings: &AppSettings) -> Result<(), Ap
         )
     })?;
 
-    fs::write(&temp_path, json).map_err(|error| io_error("写入临时配置文件失败", &temp_path, &error))?;
+    fs::write(&temp_path, json)
+        .map_err(|error| io_error("写入临时配置文件失败", &temp_path, &error))?;
 
     // 同目录重命名在 Windows/macOS 上均为原子替换
     if let Err(error) = fs::rename(&temp_path, &path) {
@@ -315,7 +315,10 @@ mod tests {
             "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8"
         );
         assert_eq!(value["defaultAsrEngine"], "localSherpa");
-        assert!(value.get("schema_version").is_none(), "不得出现 snake_case 键名");
+        assert!(
+            value.get("schema_version").is_none(),
+            "不得出现 snake_case 键名"
+        );
         assert!(value.get("reduce_transparency").is_none());
     }
 
@@ -432,7 +435,10 @@ mod tests {
             ..AppSettingsPatch::default()
         });
 
-        assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION, "版本号不可被补丁篡改");
+        assert_eq!(
+            settings.schema_version, CURRENT_SCHEMA_VERSION,
+            "版本号不可被补丁篡改"
+        );
         assert!(
             settings.has_remote_api_key,
             "has_remote_api_key 只能由 secrets 模块同步，补丁不得清除"
@@ -473,10 +479,22 @@ mod tests {
             ..AppSettingsPatch::default()
         });
 
-        assert_eq!(settings.default_output_dir, None, "空串应清除 default_output_dir");
-        assert_eq!(settings.preferred_mirror, None, "空串应清除 preferred_mirror");
-        assert_eq!(settings.remote_api_base_url, None, "空串应清除 remote_api_base_url");
-        assert_eq!(settings.remote_api_model, None, "空串应清除 remote_api_model");
+        assert_eq!(
+            settings.default_output_dir, None,
+            "空串应清除 default_output_dir"
+        );
+        assert_eq!(
+            settings.preferred_mirror, None,
+            "空串应清除 preferred_mirror"
+        );
+        assert_eq!(
+            settings.remote_api_base_url, None,
+            "空串应清除 remote_api_base_url"
+        );
+        assert_eq!(
+            settings.remote_api_model, None,
+            "空串应清除 remote_api_model"
+        );
     }
 
     #[test]
@@ -497,10 +515,22 @@ mod tests {
             ..AppSettingsPatch::default()
         });
 
-        assert_eq!(settings.default_output_dir, None, "纯空白应清除 default_output_dir");
-        assert_eq!(settings.preferred_mirror, None, "纯空白应清除 preferred_mirror");
-        assert_eq!(settings.remote_api_base_url, None, "纯空白应清除 remote_api_base_url");
-        assert_eq!(settings.remote_api_model, None, "纯空白应清除 remote_api_model");
+        assert_eq!(
+            settings.default_output_dir, None,
+            "纯空白应清除 default_output_dir"
+        );
+        assert_eq!(
+            settings.preferred_mirror, None,
+            "纯空白应清除 preferred_mirror"
+        );
+        assert_eq!(
+            settings.remote_api_base_url, None,
+            "纯空白应清除 remote_api_base_url"
+        );
+        assert_eq!(
+            settings.remote_api_model, None,
+            "纯空白应清除 remote_api_model"
+        );
     }
 
     #[test]
@@ -594,10 +624,7 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|elapsed| elapsed.as_nanos())
                 .unwrap_or_default();
-            let unique = format!(
-                "voxtrim-config-test-{}-{tag}-{nanos}",
-                std::process::id()
-            );
+            let unique = format!("voxtrim-config-test-{}-{tag}-{nanos}", std::process::id());
             let path = Self::writable_root().join(unique);
             Self { path }
         }
@@ -679,7 +706,10 @@ mod tests {
         );
 
         // 且调用方对象不被本次落盘改写
-        assert!(settings.has_remote_api_key, "save_settings 不得修改调用方对象");
+        assert!(
+            settings.has_remote_api_key,
+            "save_settings 不得修改调用方对象"
+        );
     }
 
     #[test]
@@ -714,8 +744,14 @@ mod tests {
         let settings = load_settings(dir.path()).expect("旧版配置应可成功读取");
         assert_eq!(settings.theme, ThemeMode::Light, "已有字段保留");
         assert!(settings.reduce_transparency);
-        assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION, "缺失版本号归一为当前版本");
-        assert_eq!(settings.default_model_id, DEFAULT_MODEL_ID, "缺失字段回落到默认值");
+        assert_eq!(
+            settings.schema_version, CURRENT_SCHEMA_VERSION,
+            "缺失版本号归一为当前版本"
+        );
+        assert_eq!(
+            settings.default_model_id, DEFAULT_MODEL_ID,
+            "缺失字段回落到默认值"
+        );
         assert!(!settings.has_remote_api_key);
     }
 
@@ -742,7 +778,11 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
 
-        assert_eq!(entries.len(), 1, "目录内应仅剩 config.json，实际：{entries:?}");
+        assert_eq!(
+            entries.len(),
+            1,
+            "目录内应仅剩 config.json，实际：{entries:?}"
+        );
         assert_eq!(entries.first().map(String::as_str), Some(CONFIG_FILE_NAME));
     }
 }

@@ -453,7 +453,10 @@ mod tests {
         assert_eq!(value["previewPath"], "D:/samples/cfr_speech_short.mp4");
         assert_eq!(value["kind"], "video", "枚举需按 camelCase 序列化");
 
-        assert!(value.get("source_path").is_none(), "不得出现 snake_case 键名");
+        assert!(
+            value.get("source_path").is_none(),
+            "不得出现 snake_case 键名"
+        );
         assert!(value.get("file_size_bytes").is_none());
     }
 
@@ -479,7 +482,10 @@ mod tests {
         assert_eq!(value["subtitle"]["styleId"], "classicWhiteOutline");
         assert_eq!(value["subtitle"]["engine"], "localSherpa");
 
-        assert!(value.get("output_base_name").is_none(), "不得出现 snake_case 键名");
+        assert!(
+            value.get("output_base_name").is_none(),
+            "不得出现 snake_case 键名"
+        );
 
         let json = serde_json::to_string(&request).expect("应可序列化");
         let restored: TaskRequest = serde_json::from_str(&json).expect("应可反序列化");

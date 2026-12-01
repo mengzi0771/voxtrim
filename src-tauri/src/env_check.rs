@@ -23,7 +23,7 @@ use tauri::{AppHandle, Manager};
 use tokio::process::Command;
 
 use crate::domain::EnvironmentReport;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 
 /// 整个自检的总超时。
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,9 +35,9 @@ const HW_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 内置 `ffmpeg` 逻辑名。
-const BIN_FFMPEG: &str = "ffmpeg";
+pub(crate) const BIN_FFMPEG: &str = "ffmpeg";
 /// 内置 `ffprobe` 逻辑名。
-const BIN_FFPROBE: &str = "ffprobe";
+pub(crate) const BIN_FFPROBE: &str = "ffprobe";
 /// `sherpa-onnx` VAD CLI 逻辑名。
 const BIN_VAD: &str = "sherpa-onnx-vad";
 /// `sherpa-onnx` 离线 ASR CLI 逻辑名。
@@ -156,6 +156,35 @@ fn resolve_binary(app: &AppHandle, logical_name: &str, triple: &str) -> Option<P
     prod_binary_path(app, logical_name, triple).filter(|path| path.is_file())
 }
 
+/// 解析内置 Sidecar 的绝对路径，供 `media_io` 等模块复用同一套查找口径。
+///
+/// 与 [`resolve_binary`] 完全同源：**严禁**任何调用方另造路径规则或回退到
+/// 系统 `PATH`（`docs/spec.md` 第 4.1 节）。
+///
+/// # Errors
+///
+/// * 当前平台不在支持的三元组列表内 → [`ErrorCode::EnvBinaryMissing`]；
+/// * 开发期与生产期候选均不存在 → [`ErrorCode::EnvBinaryMissing`]。
+pub(crate) fn resolve_sidecar(app: &AppHandle, logical_name: &str) -> Result<PathBuf, AppError> {
+    let triple = target_triple().ok_or_else(|| {
+        AppError::new(
+            ErrorCode::EnvBinaryMissing,
+            format!(
+                "当前平台（{}/{}）不受支持，无法定位内置组件 {logical_name}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ),
+        )
+    })?;
+
+    resolve_binary(app, logical_name, triple).ok_or_else(|| {
+        AppError::new(
+            ErrorCode::EnvBinaryMissing,
+            format!("缺少内置组件 {logical_name}（目标三元组 {triple}），请重新安装 VoxTrim"),
+        )
+    })
+}
+
 /// 解析内置字体目录：开发期 `CARGO_MANIFEST_DIR/resources/fonts`，
 /// 生产期 Tauri Resource 下的 `fonts/`。
 fn resolve_fonts_dir(app: &AppHandle) -> Option<PathBuf> {
@@ -183,7 +212,10 @@ fn has_bundled_font(fonts_dir: Option<&Path>) -> bool {
     entries.filter_map(Result::ok).any(|entry| {
         let path = entry.path();
         matches!(
-            path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref(),
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
             Some("otf" | "ttf")
         )
     })
@@ -271,7 +303,7 @@ async fn probe_hw_encoder(ffmpeg: &Path, encoder: &str) -> bool {
 
 /// 当前平台应优先尝试的硬件编码器名称。
 #[must_use]
-fn preferred_hw_encoder() -> Option<&'static str> {
+pub(crate) fn preferred_hw_encoder() -> Option<&'static str> {
     if cfg!(windows) {
         Some("h264_mf")
     } else if cfg!(target_os = "macos") {
@@ -370,8 +402,10 @@ pub async fn check_environment(app: &AppHandle) -> Result<EnvironmentReport, App
     if report.ffmpeg_ready {
         if let Some(ffmpeg) = ffmpeg_path.as_deref() {
             let probe = async {
-                let version = run_capture(ffmpeg, &["-hide_banner", "-version"], QUERY_TIMEOUT).await;
-                let filters = run_capture(ffmpeg, &["-hide_banner", "-filters"], QUERY_TIMEOUT).await;
+                let version =
+                    run_capture(ffmpeg, &["-hide_banner", "-version"], QUERY_TIMEOUT).await;
+                let filters =
+                    run_capture(ffmpeg, &["-hide_banner", "-filters"], QUERY_TIMEOUT).await;
                 let codecs = run_capture(ffmpeg, &["-hide_banner", "-codecs"], QUERY_TIMEOUT).await;
                 (version, filters, codecs)
             };
@@ -397,9 +431,9 @@ pub async fn check_environment(app: &AppHandle) -> Result<EnvironmentReport, App
                         Some(text) => {
                             report.libass_ready = has_libass(&text);
                             if !report.libass_ready {
-                                report
-                                    .issues
-                                    .push("内置 ffmpeg 缺少 libass，硬字幕烧录不可用。".to_string());
+                                report.issues.push(
+                                    "内置 ffmpeg 缺少 libass，硬字幕烧录不可用。".to_string(),
+                                );
                             }
                         }
                         None => report
@@ -472,7 +506,10 @@ libswscale      8.  1.100 /  8.  1.100
     #[test]
     fn enable_nonfree_is_detected() {
         let output = "configuration: --prefix=/usr --enable-nonfree --enable-libass";
-        assert!(has_gpl_violation(output), "含 --enable-nonfree 必须判定违规");
+        assert!(
+            has_gpl_violation(output),
+            "含 --enable-nonfree 必须判定违规"
+        );
     }
 
     #[test]

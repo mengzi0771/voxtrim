@@ -6,10 +6,11 @@
 //! * [`config_store`]：`AppSettings` / `AppSettingsPatch` 与 `config.json` 持久化；
 //! * [`secrets`]：系统凭据读写封装与密钥掩码辅助；
 //! * [`env_check`]：Sidecar 查找与 LGPL 合规自检（`M1-03b`）；
-//! * [`commands`]：15 个 Tauri IPC 命令与冷启动清道夫（`M1-03b`）。
+//! * [`media_io`]：媒体探测、按需 VFR 规划、预览代理与 16kHz WAV 提取（`M2-01`）；
+//! * [`commands`]：15 个 Tauri IPC 命令与冷启动清道夫（`M1-03b` / `M2-01`）。
 //!
-//! 尚未实现（留待各自原子任务）：`media_io` / `vad_cut` / `subtitle` /
-//! `compress` / `task_runner` / `models`。
+//! 尚未实现（留待各自原子任务）：`vad_cut` / `subtitle` / `compress` /
+//! `task_runner` / `models`。
 //!
 //! 健壮性约束（AGENTS.md 第 6.1 节）：本文件及所有生产代码路径
 //! 严禁出现 `.unwrap()`、`.expect()`、`panic!()`、`todo!()`。
@@ -19,6 +20,7 @@ pub mod config_store;
 pub mod domain;
 pub mod env_check;
 pub mod error;
+pub mod media_io;
 pub mod secrets;
 
 /// 初始化结构化日志（`fmt` 输出到 stderr）。
