@@ -146,6 +146,13 @@ const OUTPUT_AUDIO_BITRATE: &str = "128k";
 /// 目标导出目录内自动改名时尝试的最大序号。
 const MAX_OUTPUT_NAME_ATTEMPTS: u32 = 100;
 
+/// 单次拼接允许的最大保留区间数。
+///
+/// 每个区间都会向 `-filter_complex` 贡献一条 `trim`/`atrim` 链，并成为
+/// `concat` 的一个输入；片段数失控会让滤镜图长度与内存占用无界增长，
+/// 因此在上限处显式失败，而不是让 `ffmpeg` 在运行期报出难以理解的错误。
+const MAX_CONCAT_SEGMENTS: usize = 512;
+
 /// 子进程 stderr 有界读取上限（字节），防止管道缓冲区写满死锁。
 const STDERR_CAPTURE_LIMIT: usize = 64 * 1024;
 
@@ -521,8 +528,11 @@ fn collect_keep_ranges(segments: &[CutSegment], duration_ms: u64) -> Vec<KeepRan
 ///
 /// # Errors
 ///
-/// 无任何 `keep == true` 有效区间，或素材时长为 0 时返回
-/// [`ErrorCode::EncodeFailed`]（带用户可读中文提示）。
+/// 以下情况均返回 [`ErrorCode::EncodeFailed`]（带用户可读中文提示）：
+///
+/// * 素材时长为 0；
+/// * 无任何 `keep == true` 的有效区间；
+/// * 有效保留区间数超过 [`MAX_CONCAT_SEGMENTS`]。
 pub fn build_concat_plan(
     segments: &[CutSegment],
     duration_ms: u64,
@@ -542,6 +552,13 @@ pub fn build_concat_plan(
             ErrorCode::EncodeFailed,
             "没有可导出的片段，请至少保留一段语音后再试。",
             "build_concat_plan 未收集到任何 keep == true 的有效区间",
+        ));
+    }
+    if ranges.len() > MAX_CONCAT_SEGMENTS {
+        return Err(AppError::with_message(
+            ErrorCode::EncodeFailed,
+            "待拼接片段过多，请先合并相邻气口后再导出。",
+            format!("保留区间数 {} 超过上限 {MAX_CONCAT_SEGMENTS}", ranges.len()),
         ));
     }
 
@@ -1365,23 +1382,41 @@ mod tests {
 
     #[test]
     fn gap_equal_to_merge_threshold_is_not_merged() {
-        // 关闭 padding 影响：padding=0 无法直接配置，改用极大间隔构造边界
+        // 合并条件是严格小于（`gap < merge_gap_ms`，对齐 docs/spec.md:364），
+        // 因此间距恰等于阈值时必须**保持两段**，这里锁定该边界。
+        let pad = CutConservatism::Tight.padding_ms();
         let mut p = params(CutConservatism::Tight);
-        p.merge_gap_ms = 300;
         p.min_speech_ms = 0;
+        p.merge_gap_ms = 300;
 
-        // padding 80ms → 两段被扩展到 [920,2080] 与 [2320,3080]，间隔 240 < 300 → 合并
-        // 为了构造「间隔恰好等于阈值」的场景，直接使用 merge_gap_ms = 0，
-        // 此时只有重叠才会合并。
-        p.merge_gap_ms = 0;
-        let segments = build_segments(&[span(1_000, 2_000), span(2_500, 3_000)], 5_000, &p)
-            .expect("应正常返回");
-
-        let speech = segments
+        // 第一段扩展后为 [1000 - pad, 2000 + pad]。
+        // 让第二段起点为 `2000 + 300 + 2 * pad`，扩展后间距恰为 300ms。
+        let boundary_start = 2_000 + p.merge_gap_ms + 2 * pad;
+        let boundary = build_segments(
+            &[span(1_000, 2_000), span(boundary_start, 3_000)],
+            5_000,
+            &p,
+        )
+        .expect("应正常返回");
+        let boundary_speech = boundary
             .iter()
             .filter(|s| s.kind == SegmentKind::Speech)
             .count();
-        assert_eq!(speech, 2, "merge_gap_ms = 0 时不得合并不相邻区间");
+        assert_eq!(
+            boundary_speech, 2,
+            "间距恰等于 merge_gap_ms({}) 时不得合并（严格小于才合并）",
+            p.merge_gap_ms
+        );
+
+        // 对照：间距 299ms（严格小于阈值）必须合并为单段。
+        let merged_start = 2_000 + p.merge_gap_ms - 1 + 2 * pad;
+        let merged = build_segments(&[span(1_000, 2_000), span(merged_start, 3_000)], 5_000, &p)
+            .expect("应正常返回");
+        let merged_speech = merged
+            .iter()
+            .filter(|s| s.kind == SegmentKind::Speech)
+            .count();
+        assert_eq!(merged_speech, 1, "间距 299ms 小于阈值必须合并为单段");
     }
 
     #[test]
@@ -1662,6 +1697,34 @@ mod tests {
     fn zero_duration_is_rejected() {
         let segments = vec![segment(0, 0, SegmentKind::Speech, true)];
         assert!(build_concat_plan(&segments, 0, true).is_err());
+    }
+
+    #[test]
+    fn concat_plan_rejects_more_than_512_ranges() {
+        // 构造互不相邻的 `keep == true` 片段：每段 20ms，间隔 20ms
+        let build = |count: usize| -> Vec<CutSegment> {
+            (0..count)
+                .map(|index| {
+                    let start = (index as u64) * 40;
+                    segment(start, start + 20, SegmentKind::Speech, true)
+                })
+                .collect()
+        };
+
+        let over = build(MAX_CONCAT_SEGMENTS + 1);
+        let duration = (MAX_CONCAT_SEGMENTS as u64 + 2) * 40;
+        let error = build_concat_plan(&over, duration, false).expect_err("超出上限必须报错");
+        assert_eq!(error.code, ErrorCode::EncodeFailed);
+        assert!(
+            error.user_message.contains("待拼接片段过多"),
+            "应给出可读提示：{}",
+            error.user_message
+        );
+
+        // 恰好等于上限必须放行
+        let at_limit = build(MAX_CONCAT_SEGMENTS);
+        let plan = build_concat_plan(&at_limit, duration, false).expect("恰好 512 段应允许");
+        assert_eq!(plan.kept_segments, MAX_CONCAT_SEGMENTS);
     }
 
     #[test]
