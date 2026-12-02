@@ -143,15 +143,27 @@ function App() {
             }
           }),
           onJobFinished((result) => {
+            const currentId = useAppStore.getState().jobId;
+            if (currentId === null || result.jobId !== currentId) {
+              return;
+            }
             useAppStore.setState({ jobResult: result, jobPhase: "success" });
           }),
           onJobFailed((failed) => {
+            const currentId = useAppStore.getState().jobId;
+            if (currentId === null || failed.jobId !== currentId) {
+              return;
+            }
             useAppStore.setState({
               jobError: failed.error,
               jobPhase: "failed",
             });
           }),
-          onJobCancelled(() => {
+          onJobCancelled((event) => {
+            const currentId = useAppStore.getState().jobId;
+            if (currentId === null || event.jobId !== currentId) {
+              return;
+            }
             useAppStore.setState({ jobPhase: "cancelled" });
           }),
         ]);

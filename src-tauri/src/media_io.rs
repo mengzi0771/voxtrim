@@ -472,7 +472,6 @@ pub fn format_frame_rate(fps: f64) -> String {
 /// 纯音频任务、标准 CFR 素材、仅探测或预览代理都必须返回空列表
 /// （`spec.md` 第 5.1 节第 3 条）。
 #[must_use]
-#[allow(dead_code)] // 由 M3-01 成片渲染管线复用；本任务只声明策略，不接入渲染
 pub(crate) fn cfr_args(
     is_vfr: bool,
     involves_video_export: bool,
