@@ -1223,7 +1223,6 @@ pub async fn release_asset_command(app: &AppHandle, asset_id: &str) -> Result<()
 /// * 内置二进制缺失 → [`ErrorCode::EnvBinaryMissing`]；
 /// * 转码失败 → [`ErrorCode::EncodeFailed`]；
 /// * 目录创建失败 → [`ErrorCode::InternalIoError`]。
-#[allow(dead_code)] // 由 M2-03 / M2-04 复用，本任务提供接口与单测覆盖
 pub(crate) async fn extract_audio_16k(
     app: &AppHandle,
     source: &Path,

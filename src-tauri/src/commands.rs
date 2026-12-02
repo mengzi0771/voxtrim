@@ -32,6 +32,7 @@ use crate::domain::{
 use crate::env_check::{self, BIN_FFMPEG};
 use crate::error::{AppError, ErrorCode};
 use crate::media_io;
+use crate::pipeline;
 use crate::secrets;
 use crate::subtitle::{
     adapter::{
@@ -387,7 +388,10 @@ pub async fn render_audition_clip(
 }
 
 /// 启动后台单活任务（`M2-02` 接入；`M2-03` 挂载单点气口切除，`M2-04` 挂载字幕提取，
-/// `M2-05` 挂载视频瘦身）。
+/// `M2-05` 挂载视频瘦身，`M3-01` 挂载「口播一条龙」联合管线）。
+///
+/// 分派规则：携带 `cut` 且同时携带 `subtitle` / `compress` 时走一条龙联合管线，
+/// 否则按 `cut` → `subtitle` → `compress` 的优先级落到对应单点闭环。
 ///
 /// 首个任务获得执行权，其余并发调用拿到结构化 `TASK_BUSY`。
 ///
@@ -395,6 +399,7 @@ pub async fn render_audition_clip(
 ///
 /// * 已有任务运行中或正在取消 → `TASK_BUSY`；
 /// * `job_id` 非法或作业目录创建失败 → `INTERNAL_IO_ERROR`；
+/// * 未指定任何处理模块 → `INTERNAL_IO_ERROR`；
 /// * 素材未登记 → `MEDIA_NOT_FOUND`；
 /// * 无音轨 → `MEDIA_NO_AUDIO_STREAM`；
 /// * 内置 ffmpeg / 字体缺失 → `ENV_BINARY_MISSING`；
@@ -408,8 +413,15 @@ pub async fn start_job(
 ) -> Result<String, AppError> {
     let cache_root = app_cache_dir(&app)?;
 
-    // 三个分支互斥，且均只解析各自真正需要的依赖。
-    let executor: Arc<dyn JobExecutor> = if request.cut.is_some() {
+    // 一条龙判定必须最先执行，否则 cut + subtitle 会被单点分支吃掉。
+    let executor: Arc<dyn JobExecutor> = if pipeline::is_pipeline_request(&request) {
+        let (asset, deps) = build_pipeline_deps(&app, &cache_root, &request, &registry).await?;
+        Arc::new(PipelineJobExecutor {
+            request: request.clone(),
+            asset,
+            deps,
+        })
+    } else if request.cut.is_some() {
         let asset = vad_cut::require_asset(&registry, &request.asset_id)?;
         let ffmpeg = env_check::resolve_sidecar(&app, BIN_FFMPEG)?;
         Arc::new(CutJobExecutor {
@@ -435,7 +447,10 @@ pub async fn start_job(
             strategy: Arc::new(compress::HardwareFirstEncoder),
         })
     } else {
-        Arc::new(PipelineStageExecutor)
+        return Err(AppError::new(
+            ErrorCode::InternalIoError,
+            "未指定任何处理模块（cut / subtitle / compress），拒绝启动任务",
+        ));
     };
 
     runner.start(
@@ -617,6 +632,33 @@ async fn build_subtitle_deps(
         )
     })?;
 
+    let engine = build_asr_engine(app, config, guard, &ffmpeg, &job_dir).await?;
+
+    Ok((
+        asset,
+        SubtitleJobDeps {
+            ffmpeg,
+            fonts_dir,
+            font_name: BUNDLED_FONT_NAME.to_string(),
+            engine,
+            wav_path,
+        },
+    ))
+}
+
+/// 按字幕配置构造 ASR 引擎实例（单点字幕与一条龙共用）。
+///
+/// # Errors
+///
+/// 本地分支：模型目录缺失 → `MODEL_MISSING`；内置 ASR CLI 缺失 → `ENV_BINARY_MISSING`。
+/// 远程分支：配置读取失败 → `INTERNAL_IO_ERROR`；HTTP 客户端初始化失败 → `INTERNAL_IO_ERROR`。
+async fn build_asr_engine(
+    app: &AppHandle,
+    config: &SubtitleConfig,
+    guard: Arc<crate::process_guard::TaskProcessGuard>,
+    ffmpeg: &Path,
+    job_dir: &Path,
+) -> Result<Arc<dyn AsrEngine>, AppError> {
     let engine: Arc<dyn AsrEngine> = match config.engine {
         AsrEngineKind::LocalSherpa => {
             let model_id = resolve_subtitle_model_id(app, config)?;
@@ -636,23 +678,13 @@ async fn build_subtitle_deps(
                 model,
                 Arc::new(transport),
                 Arc::new(KeyringApiKeyProvider),
-                ffmpeg.clone(),
+                ffmpeg.to_path_buf(),
                 guard,
-                job_dir.clone(),
+                job_dir.to_path_buf(),
             ))
         }
     };
-
-    Ok((
-        asset,
-        SubtitleJobDeps {
-            ffmpeg,
-            fonts_dir,
-            font_name: BUNDLED_FONT_NAME.to_string(),
-            engine,
-            wav_path,
-        },
-    ))
+    Ok(engine)
 }
 
 /// 解析本次任务使用的本地模型标识。
@@ -748,62 +780,91 @@ fn remote_model(settings: &AppSettings) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 任务调度骨架（M2-02）
+// 「口播一条龙」执行器（M3-01）
 // ---------------------------------------------------------------------------
 
-/// 每个模拟阶段的持续时间（总耗时约 1 秒，足够人工触发取消）。
-const MOCK_STAGE_DURATION: std::time::Duration = std::time::Duration::from_millis(300);
-
-/// 本阶段的**调度骨架执行器**：只打通状态机、受管启动器与进度推流。
+/// 真实执行「口播一条龙」联合管线的作业执行器（`M3-01`）。
 ///
-/// 它**不会**产出任何伪造的成片、字幕或成功结果：走完全部阶段后如实返回
-/// 「管线尚未实现」错误，避免让前端误以为媒体处理已经可用。
-/// 真实的切气口 / ASR / 压缩管线由 `M2-03`～`M3-01` 以新的
-/// [`JobExecutor`] 实现接入，直接复用 [`TaskContext`] 提供的
-/// 受管子进程启动器与进度上报器。
-#[derive(Debug, Default)]
-struct PipelineStageExecutor;
+/// 素材快照与全部绝对路径依赖都在 IPC 层解析完成（[`TaskContext`] 不携带
+/// `AppHandle`），执行期不再触碰全局 `PATH`。
+struct PipelineJobExecutor {
+    request: TaskRequest,
+    asset: MediaAsset,
+    deps: pipeline::PipelineJobDeps,
+}
 
-impl JobExecutor for PipelineStageExecutor {
+impl JobExecutor for PipelineJobExecutor {
     fn execute(&self, ctx: TaskContext) -> BoxJobFuture {
-        Box::pin(async move {
-            const STAGES: [(crate::domain::JobStage, f32, &str); 3] = [
-                (crate::domain::JobStage::Probing, 5.0, "正在校验素材信息..."),
-                (
-                    crate::domain::JobStage::PreparingMedia,
-                    15.0,
-                    "正在准备媒体...",
-                ),
-                (crate::domain::JobStage::Finalizing, 95.0, "正在收尾..."),
-            ];
-
-            // 令牌在循环外克隆一次，保证整个执行过程响应同一个取消信号
-            let cancel = ctx.cancel_token();
-
-            for (stage, percent, message) in STAGES {
-                ctx.reporter().report(stage, percent, message);
-
-                // 每个阶段都可被取消打断：这里响应 CancellationToken，
-                // 而不是用不可中断的 sleep 假装可取消。
-                tokio::select! {
-                    () = cancel.cancelled() => {
-                        return Err(AppError::new(
-                            ErrorCode::TaskCancelled,
-                            "任务已被取消",
-                        ));
-                    }
-                    () = tokio::time::sleep(MOCK_STAGE_DURATION) => {}
-                }
-            }
-
-            // 如实失败：本阶段不实现真实媒体管线，绝不伪造成功结果。
-            Err(AppError::with_message(
-                ErrorCode::InternalIoError,
-                "媒体处理管线尚未接入，本次任务仅验证调度与取消能力。",
-                "M2-02 只提供任务调度骨架；真实管线由 M2-03 起的执行器实现。",
-            ))
-        })
+        // 逐字段克隆，避免 future 借用 self 造成生命周期耦合
+        let request = self.request.clone();
+        let asset = self.asset.clone();
+        let deps = pipeline::PipelineJobDeps {
+            ffmpeg: self.deps.ffmpeg.clone(),
+            fonts_dir: self.deps.fonts_dir.clone(),
+            font_name: self.deps.font_name.clone(),
+            engine: self.deps.engine.as_ref().map(Arc::clone),
+        };
+        Box::pin(async move { pipeline::run_pipeline_job(ctx, &request, &asset, deps).await })
     }
+}
+
+/// 依序解析「口播一条龙」所需的全部依赖，并回传素材快照（避免重复查注册表）。
+///
+/// 顺序严格对齐任务书：`require_asset` → `ensure_audio_stream` →
+/// `resolve_sidecar(BIN_FFMPEG)` → `resolve_resource(app, "fonts")` →
+/// （仅携带 `subtitle` 时）作业级守卫 + 作业目录 + ASR 引擎。
+///
+/// 干净语音 WAV 由 [`pipeline::run_pipeline_job`] 内部用
+/// [`pipeline::build_clean_audio_args`] 现场切出，此处**绝不**复用整段素材的
+/// 16kHz 音频提取（两者语义不同：一条龙需要「已切除气口」的音频）。
+///
+/// # Errors
+///
+/// 素材未登记 → `MEDIA_NOT_FOUND`；无音轨 → `MEDIA_NO_AUDIO_STREAM`；
+/// 内置 ffmpeg / 字体缺失 → `ENV_BINARY_MISSING`；模型目录缺失 → `MODEL_MISSING`；
+/// 配置读取或客户端初始化失败 → `INTERNAL_IO_ERROR`。
+async fn build_pipeline_deps(
+    app: &AppHandle,
+    cache_root: &Path,
+    request: &TaskRequest,
+    registry: &MediaRegistry,
+) -> Result<(MediaAsset, pipeline::PipelineJobDeps), AppError> {
+    let asset = vad_cut::require_asset(registry, &request.asset_id)?;
+    vad_cut::ensure_audio_stream(&asset)?;
+
+    let ffmpeg = env_check::resolve_sidecar(app, BIN_FFMPEG)?;
+
+    // 字体目录缺失时按「核心组件缺失」处理，绝不静默回退系统字体。
+    let fonts_dir = resolve_resource(app, "fonts")
+        .filter(|dir| dir.is_dir())
+        .ok_or_else(|| {
+            AppError::new(
+                ErrorCode::EnvBinaryMissing,
+                "未能定位随包内置字体目录 fonts/，无法烧录硬字幕",
+            )
+        })?;
+
+    let engine: Option<Arc<dyn AsrEngine>> = match request.subtitle.as_ref() {
+        Some(config) => {
+            // 作业级守卫：远程转码与本地 CLI 都需要受管的子进程树强杀能力。
+            let guard = Arc::new(crate::process_guard::TaskProcessGuard::new(
+                request.job_id.clone(),
+            ));
+            let job_dir = media_io::asset_job_dir(cache_root, &asset.id)?;
+            Some(build_asr_engine(app, config, guard, &ffmpeg, &job_dir).await?)
+        }
+        None => None,
+    };
+
+    Ok((
+        asset,
+        pipeline::PipelineJobDeps {
+            ffmpeg,
+            fonts_dir,
+            font_name: BUNDLED_FONT_NAME.to_string(),
+            engine,
+        },
+    ))
 }
 
 // ---------------------------------------------------------------------------

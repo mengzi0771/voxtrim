@@ -911,7 +911,7 @@ pub async fn render_audition_clip_command(
 // 单点「气口切除」作业执行
 // ---------------------------------------------------------------------------
 /// 校验导出前缀可作为**单个**安全文件名（不含路径分隔符与 `..`）。
-fn validate_output_base_name(base: &str) -> Result<(), AppError> {
+pub(crate) fn validate_output_base_name(base: &str) -> Result<(), AppError> {
     let trimmed = base.trim();
     if trimmed.is_empty() {
         return Err(AppError::new(
@@ -932,7 +932,7 @@ fn validate_output_base_name(base: &str) -> Result<(), AppError> {
 ///
 /// 冲突时依次尝试 `<base>_1.<ext>`、`<base>_2.<ext>` …，至多
 /// [`MAX_OUTPUT_NAME_ATTEMPTS`] 次。
-fn resolve_output_path(
+pub(crate) fn resolve_output_path(
     dir: &Path,
     base: &str,
     extension: &str,
