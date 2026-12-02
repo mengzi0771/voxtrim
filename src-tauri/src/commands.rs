@@ -22,6 +22,7 @@ use std::sync::Arc;
 use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Manager, State};
 
+use crate::compress;
 use crate::config_store::{self, AppSettings, AppSettingsPatch};
 use crate::domain::{
     AsrEngineKind, CutDetectConfig, CutSegment, EnvironmentReport, MediaAsset, ModelStatus,
@@ -297,7 +298,8 @@ pub async fn render_audition_clip(
     vad_cut::render_audition_clip_command(&app, &asset, start_ms, end_ms).await
 }
 
-/// 启动后台单活任务（`M2-02` 接入；`M2-03` 挂载单点气口切除，`M2-04` 挂载字幕提取）。
+/// 启动后台单活任务（`M2-02` 接入；`M2-03` 挂载单点气口切除，`M2-04` 挂载字幕提取，
+/// `M2-05` 挂载视频瘦身）。
 ///
 /// 首个任务获得执行权，其余并发调用拿到结构化 `TASK_BUSY`。
 ///
@@ -333,6 +335,16 @@ pub async fn start_job(
             request: request.clone(),
             asset,
             deps,
+        })
+    } else if request.compress.is_some() {
+        let asset = vad_cut::require_asset(&registry, &request.asset_id)?;
+        let ffmpeg = env_check::resolve_sidecar(&app, BIN_FFMPEG)?;
+        Arc::new(CompressJobExecutor {
+            request: request.clone(),
+            asset,
+            ffmpeg,
+            // v1.0 固定硬件优先；NVENC 等策略可在 v1.x 通过替换该字段接入
+            strategy: Arc::new(compress::HardwareFirstEncoder),
         })
     } else {
         Arc::new(PipelineStageExecutor)
@@ -384,6 +396,34 @@ impl JobExecutor for CutJobExecutor {
         let asset = self.asset.clone();
         let ffmpeg = self.ffmpeg.clone();
         Box::pin(async move { vad_cut::run_cut_job(ctx, &request, &asset, &ffmpeg).await })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 单点「视频瘦身」执行器（M2-05）
+// ---------------------------------------------------------------------------
+
+/// 真实执行「视频瘦身」单点闭环的作业执行器。
+///
+/// 素材快照、`ffmpeg` 绝对路径与编码策略都在 IPC 层解析完成
+/// （[`crate::task_runner::TaskContext`] 不携带 `AppHandle`），执行期不再触碰全局 `PATH`。
+struct CompressJobExecutor {
+    request: TaskRequest,
+    asset: MediaAsset,
+    ffmpeg: std::path::PathBuf,
+    strategy: Arc<dyn compress::VideoEncoder>,
+}
+
+impl JobExecutor for CompressJobExecutor {
+    fn execute(&self, ctx: TaskContext) -> BoxJobFuture {
+        // 逐字段克隆，避免 future 借用 self 造成生命周期耦合
+        let request = self.request.clone();
+        let asset = self.asset.clone();
+        let ffmpeg = self.ffmpeg.clone();
+        let strategy = Arc::clone(&self.strategy);
+        Box::pin(async move {
+            compress::run_compress_job(ctx, &request, &asset, &ffmpeg, strategy.as_ref()).await
+        })
     }
 }
 
