@@ -18,18 +18,14 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::Stdio;
 use std::sync::Arc;
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use crate::compress::VideoEncoder;
 use crate::domain::{JobResult, JobStage, MediaAsset, MediaKind, SubtitleCue, SubtitleStyleId};
-use crate::env_check;
 use crate::error::{AppError, ErrorCode};
-use crate::media_io;
-use crate::process_guard::TaskProcessGuard;
+use crate::ffmpeg_runner::run_managed_ffmpeg;
 use crate::task_runner::TaskContext;
 
 pub mod adapter;
@@ -56,20 +52,11 @@ pub const STYLE_SOFT_BOX_DARK: &str = "SoftBoxDark";
 /// 烧录音频流的处理方式：原样拷贝，绝不二次编码。
 const BURN_IN_AUDIO_CODEC: &str = "copy";
 
-/// 软编兜底编码器（BSD 协议，AGENTS.md 第 5.1 节）。
-const FALLBACK_ENCODER: &str = "libopenh264";
-
 /// 烧录字体目录缺失时的错误提示。
 const FONT_DIR_MISSING: &str = "内置字幕字体缺失，请重新安装 VoxTrim。";
 
 /// 未勾选任何输出内容时的错误提示。
 const NO_OUTPUT_SELECTED: &str = "未选择任何字幕输出内容，请至少勾选 SRT、TXT 或硬字幕烧录。";
-
-/// `ffmpeg` 诊断信息保留的最大字符数。
-const DIAGNOSTIC_TAIL_CHARS: usize = 400;
-
-/// `ffmpeg` stderr 捕获上限（字节），防止异常输出无限增长。
-const STDERR_CAPTURE_LIMIT: usize = 64 * 1024;
 
 /// 中文断句的标点集合：句末标点与句中停顿标点。
 ///
@@ -595,133 +582,6 @@ pub fn build_burn_in_args(
     ]
 }
 
-/// 视频编码器的尝试顺序：平台硬件编码器优先，`libopenh264` 软编兜底。
-fn encoder_candidates() -> Vec<&'static str> {
-    let mut candidates: Vec<&'static str> = Vec::with_capacity(2);
-    if let Some(encoder) = env_check::preferred_hw_encoder() {
-        candidates.push(encoder);
-    }
-    candidates.push(FALLBACK_ENCODER);
-    candidates
-}
-
-// ---------------------------------------------------------------------------
-// 受管 ffmpeg 执行
-// ---------------------------------------------------------------------------
-
-/// 有界读取管道尾部内容，防止 stderr 写满导致子进程死锁。
-async fn read_tail(mut reader: impl AsyncReadExt + Unpin, limit: usize) -> String {
-    let mut buffer = [0u8; 1024];
-    let mut collected: Vec<u8> = Vec::new();
-    loop {
-        match reader.read(&mut buffer).await {
-            Ok(0) => break,
-            Ok(read) => {
-                collected.extend_from_slice(&buffer[..read]);
-                if collected.len() > limit {
-                    let excess = collected.len() - limit;
-                    collected.drain(..excess);
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    String::from_utf8_lossy(&collected).into_owned()
-}
-
-/// 截取诊断尾部（脱敏由 [`AppError`] 构造统一完成）。
-fn summarize_diagnostic(text: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return "（进程未输出诊断信息）".to_string();
-    }
-    let tail: String = trimmed
-        .chars()
-        .rev()
-        .take(DIAGNOSTIC_TAIL_CHARS)
-        .collect::<String>();
-    tail.chars().rev().collect::<String>().trim().to_string()
-}
-
-/// 经 [`TaskProcessGuard`] 执行一次带进度回调的 `ffmpeg` 命令。
-///
-/// 与 `vad_cut` 内的同名私有实现保持同一模式（`run_managed_ffmpeg` 为该模块私有，
-/// 不得跨模块调用，故此处按同模式自行实现）。
-async fn run_managed_ffmpeg(
-    guard: &TaskProcessGuard,
-    binary: &Path,
-    args: &[String],
-    expected_duration_ms: u64,
-    cancel: &CancellationToken,
-    on_progress: impl FnMut(f32),
-) -> Result<(), AppError> {
-    let mut command = Command::new(binary);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let spawned = guard.spawn(command)?;
-    let handle = spawned.handle;
-
-    let body = async move {
-        let mut on_progress = on_progress;
-        let progress_task = async move {
-            if let Some(stdout) = spawned.stdout {
-                let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if let Some(elapsed_us) = media_io::parse_progress_us(&line) {
-                        on_progress(media_io::progress_percent_us(
-                            elapsed_us,
-                            expected_duration_ms,
-                        ));
-                    }
-                }
-            }
-        };
-        let stderr_task = async move {
-            match spawned.stderr {
-                Some(stderr) => read_tail(stderr, STDERR_CAPTURE_LIMIT).await,
-                None => String::new(),
-            }
-        };
-
-        let ((), stderr_text) = tokio::join!(progress_task, stderr_task);
-        let status = guard.wait(handle).await?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(AppError::new(
-                ErrorCode::EncodeFailed,
-                format!(
-                    "ffmpeg 退出码 {:?}：{}",
-                    status.code(),
-                    summarize_diagnostic(&stderr_text)
-                ),
-            ))
-        }
-    };
-
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => {
-            // 取消优先：强杀整棵进程树后回收句柄，绝不留下孤儿进程
-            let terminate = guard.terminate_all();
-            let _ = guard.wait(handle).await;
-            if let Err(error) = terminate {
-                tracing::warn!(
-                    code = error.code.as_str(),
-                    detail = %error.detail,
-                    "取消时强杀 ffmpeg 进程树失败"
-                );
-            }
-            Err(AppError::new(ErrorCode::TaskCancelled, "字幕任务已被取消"))
-        }
-        outcome = body => outcome,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // 校验与路径
 // ---------------------------------------------------------------------------
@@ -954,7 +814,7 @@ pub async fn run_subtitle_job(
         let mut last_error: Option<AppError> = None;
         let mut succeeded = false;
 
-        for encoder in encoder_candidates() {
+        for encoder in crate::compress::HardwareFirstEncoder.candidates() {
             let args = build_burn_in_args(&input, &ass_path, &deps.fonts_dir, &output, encoder);
             let outcome = run_managed_ffmpeg(
                 &guard,
@@ -962,6 +822,7 @@ pub async fn run_subtitle_job(
                 &args,
                 asset.duration_ms,
                 &cancel,
+                "字幕任务已被取消",
                 |pct| {
                     ctx.reporter().report(
                         JobStage::Rendering,

@@ -16,17 +16,12 @@
 //! `panic!()` / `todo!()`。`-c copy` 与 GPL 编码器（`libx264` / `libx265`）一律禁用。
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::Command;
-use tokio_util::sync::CancellationToken;
 
 use crate::domain::{CompressPreset, JobResult, JobStage, MediaAsset, MediaKind, TaskRequest};
 use crate::env_check;
 use crate::error::{AppError, ErrorCode};
+use crate::ffmpeg_runner::run_managed_ffmpeg;
 use crate::media_io;
-use crate::process_guard::TaskProcessGuard;
 use crate::task_runner::TaskContext;
 
 // ---------------------------------------------------------------------------
@@ -47,12 +42,6 @@ pub const MAX_VIDEO_BPS: u64 = 8_000_000;
 
 /// 软编兜底编码器（BSD 协议，非 GPL）。
 const FALLBACK_ENCODER: &str = "libopenh264";
-
-/// 有界 stderr 读取上限，防止子进程写满管道导致死锁。
-const STDERR_CAPTURE_LIMIT: usize = 64 * 1024;
-
-/// 诊断尾部保留字符数。
-const DIAGNOSTIC_TAIL_CHARS: usize = 400;
 
 /// 同名导出文件尝试上限。
 const MAX_OUTPUT_NAME_ATTEMPTS: u32 = 100;
@@ -356,120 +345,6 @@ fn resolve_output_path(
 }
 
 // ---------------------------------------------------------------------------
-// 受管 ffmpeg 执行（与 `subtitle` / `vad_cut` 同一模式；二者私有实现，不得跨模块调用）
-// ---------------------------------------------------------------------------
-
-/// 有界读取管道尾部内容，防止 stderr 写满导致子进程死锁。
-async fn read_tail(mut reader: impl AsyncReadExt + Unpin, limit: usize) -> String {
-    let mut buffer = [0u8; 1024];
-    let mut collected: Vec<u8> = Vec::new();
-    loop {
-        match reader.read(&mut buffer).await {
-            Ok(0) => break,
-            Ok(read) => {
-                collected.extend_from_slice(&buffer[..read]);
-                if collected.len() > limit {
-                    let excess = collected.len() - limit;
-                    collected.drain(..excess);
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    String::from_utf8_lossy(&collected).into_owned()
-}
-
-/// 截取诊断尾部（脱敏由 [`AppError`] 构造统一完成）。
-fn summarize_diagnostic(text: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return "（进程未输出诊断信息）".to_string();
-    }
-    let tail: String = trimmed
-        .chars()
-        .rev()
-        .take(DIAGNOSTIC_TAIL_CHARS)
-        .collect::<String>();
-    tail.chars().rev().collect::<String>().trim().to_string()
-}
-
-/// 经 [`TaskProcessGuard`] 执行一次带进度回调的 `ffmpeg` 命令。
-async fn run_managed_ffmpeg(
-    guard: &TaskProcessGuard,
-    binary: &Path,
-    args: &[String],
-    expected_duration_ms: u64,
-    cancel: &CancellationToken,
-    on_progress: impl FnMut(f32),
-) -> Result<(), AppError> {
-    let mut command = Command::new(binary);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let spawned = guard.spawn(command)?;
-    let handle = spawned.handle;
-
-    let body = async move {
-        let mut on_progress = on_progress;
-        let progress_task = async move {
-            if let Some(stdout) = spawned.stdout {
-                let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if let Some(elapsed_us) = media_io::parse_progress_us(&line) {
-                        on_progress(media_io::progress_percent_us(
-                            elapsed_us,
-                            expected_duration_ms,
-                        ));
-                    }
-                }
-            }
-        };
-        let stderr_task = async move {
-            match spawned.stderr {
-                Some(stderr) => read_tail(stderr, STDERR_CAPTURE_LIMIT).await,
-                None => String::new(),
-            }
-        };
-
-        let ((), stderr_text) = tokio::join!(progress_task, stderr_task);
-        let status = guard.wait(handle).await?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(AppError::new(
-                ErrorCode::EncodeFailed,
-                format!(
-                    "ffmpeg 退出码 {:?}：{}",
-                    status.code(),
-                    summarize_diagnostic(&stderr_text)
-                ),
-            ))
-        }
-    };
-
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => {
-            // 取消优先：强杀整棵进程树后回收句柄，绝不留下孤儿进程
-            let terminate = guard.terminate_all();
-            let _ = guard.wait(handle).await;
-            if let Err(error) = terminate {
-                tracing::warn!(
-                    code = error.code.as_str(),
-                    detail = %error.detail,
-                    "取消时强杀 ffmpeg 进程树失败"
-                );
-            }
-            Err(AppError::new(ErrorCode::TaskCancelled, "视频瘦身任务已被取消"))
-        }
-        outcome = body => outcome,
-    }
-}
-
-// ---------------------------------------------------------------------------
 // 「视频瘦身」单点闭环
 // ---------------------------------------------------------------------------
 
@@ -558,6 +433,7 @@ pub async fn run_compress_job(
             &args,
             asset.duration_ms,
             &cancel,
+            "视频瘦身任务已被取消",
             |percent| {
                 reporter.report(
                     JobStage::Rendering,

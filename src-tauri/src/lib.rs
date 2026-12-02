@@ -6,6 +6,7 @@
 //! * [`config_store`]：`AppSettings` / `AppSettingsPatch` 与 `config.json` 持久化；
 //! * [`secrets`]：系统凭据读写封装与密钥掩码辅助；
 //! * [`env_check`]：Sidecar 查找与 LGPL 合规自检（`M1-03b`）；
+//! * [`ffmpeg_runner`]：受管 FFmpeg 子进程唯一执行出口（`M3-01a`）；
 //! * [`media_io`]：媒体探测、按需 VFR 规划、预览代理与 16kHz WAV 提取（`M2-01`）；
 //! * [`task_runner`]：单活状态机、受管进程树与进度节流（`M2-02`）；
 //! * [`vad_cut`]：Silero VAD 检测、分段合并/缓冲、试听切片与无爆音拼接（`M2-03`）；
@@ -28,6 +29,7 @@ pub mod compress;
 pub mod config_store;
 pub mod domain;
 pub mod env_check;
+pub mod ffmpeg_runner;
 pub mod error;
 pub mod media_io;
 pub mod process_guard;
