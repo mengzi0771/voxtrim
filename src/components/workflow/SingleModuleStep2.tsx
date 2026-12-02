@@ -7,39 +7,19 @@
  * - 所有 IPC 均经 `lib/tauri.ts` 封装，组件内不直接 `invoke`。
  */
 
-import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Loader2, RotateCcw, Scissors, Volume2 } from "lucide-react";
+import { useEffect, useRef } from "react";
 
-import { renderAuditionClip, toMediaSrc } from "@/lib/tauri";
+import { toMediaSrc } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 import { cn } from "@/lib/utils";
-import type {
-  AsrEngineKind,
-  CutConservatism,
-  SubtitleStyleId,
-} from "@/types/ipc";
+import { SegmentReviewList } from "@/components/workflow/SegmentReviewList";
+import type { AsrEngineKind, SubtitleStyleId } from "@/types/ipc";
 
 type SingleModuleWorkflow = "cut" | "subtitle" | "compress";
 
 interface SingleModuleStep2Props {
   workflow: SingleModuleWorkflow;
 }
-
-const DEFAULT_CUT_CONFIG = {
-  conservatism: "balanced" as CutConservatism,
-  minSpeechMs: 250,
-  mergeGapMs: 300,
-};
-
-const CONSERVATISM_OPTIONS: readonly {
-  value: CutConservatism;
-  label: string;
-  hint: string;
-}[] = [
-  { value: "conservative", label: "保守", hint: "少切，保留更多停顿" },
-  { value: "balanced", label: "均衡", hint: "推荐，兼顾自然与紧凑" },
-  { value: "tight", label: "紧凑", hint: "多切，节奏更利落" },
-];
 
 const STYLE_OPTIONS: readonly {
   value: SubtitleStyleId;
@@ -68,22 +48,6 @@ const COMPRESS_OPTIONS: readonly {
   },
 ];
 
-/** 毫秒 → `mm:ss.d`（十分之一秒）。 */
-function formatTimecode(ms: number): string {
-  const totalTenths = Math.floor(ms / 100);
-  const tenths = totalTenths % 10;
-  const totalSeconds = Math.floor(ms / 1000);
-  const seconds = totalSeconds % 60;
-  const minutes = Math.floor(totalSeconds / 60);
-  const pad = (n: number): string => String(n).padStart(2, "0");
-  return `${pad(minutes)}:${pad(seconds)}.${tenths}`;
-}
-
-/** 毫秒 → 秒（保留一位小数）。 */
-function toSecondsLabel(ms: number): string {
-  return (ms / 1000).toFixed(1);
-}
-
 export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
   const asset = useAppStore((state) => state.asset);
   const settings = useAppStore((state) => state.settings);
@@ -99,8 +63,6 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
   const setCompressPreset = useAppStore((state) => state.setCompressPreset);
   const beginDelivery = useAppStore((state) => state.beginDelivery);
 
-  const [conservatism, setConservatism] =
-    useState<CutConservatism>(DEFAULT_CUT_CONFIG.conservatism);
   const detectedAssetRef = useRef<string | null>(null);
 
   // 首次进入「气口切除」且已有素材时，按均衡档自动检测一次
@@ -113,45 +75,15 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
     }
     detectedAssetRef.current = asset.id;
     void detectCutSegments({
-      conservatism: DEFAULT_CUT_CONFIG.conservatism,
-      minSpeechMs: DEFAULT_CUT_CONFIG.minSpeechMs,
-      mergeGapMs: DEFAULT_CUT_CONFIG.mergeGapMs,
+      conservatism: "balanced",
+      minSpeechMs: 250,
+      mergeGapMs: 300,
     });
   }, [workflow, asset, detectCutSegments]);
 
   if (asset === null) {
     return null;
   }
-
-  const handleConservatismChange = (value: CutConservatism): void => {
-    setConservatism(value);
-    void detectCutSegments({
-      conservatism: value,
-      minSpeechMs: DEFAULT_CUT_CONFIG.minSpeechMs,
-      mergeGapMs: DEFAULT_CUT_CONFIG.mergeGapMs,
-    });
-  };
-
-  const handleAudition = async (
-    segmentId: string,
-    startMs: number,
-    endMs: number,
-  ): Promise<void> => {
-    try {
-      const path = await renderAuditionClip(asset.id, startMs, endMs);
-      const audio = new Audio(toMediaSrc(path));
-      await audio.play();
-    } catch (error) {
-      console.warn("试听片段失败", { segmentId, error });
-    }
-  };
-
-  const removedSegments = cutSegments.filter((segment) => !segment.keep);
-  const removedCount = removedSegments.length;
-  const removedMs = removedSegments.reduce(
-    (sum, segment) => sum + (segment.endMs - segment.startMs),
-    0,
-  );
 
   return (
     <div className="container mx-auto max-w-3xl px-6 py-8">
@@ -191,144 +123,16 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
         )}
       </div>
 
-      {workflow === "cut" && (
-        <section className="rounded-xl border border-border bg-card p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex rounded-lg border border-border p-0.5">
-              {CONSERVATISM_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  onClick={() => handleConservatismChange(option.value)}
-                  className={cn(
-                    "rounded-md px-3 py-1.5 text-sm transition-colors",
-                    conservatism === option.value
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                  title={option.hint}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={restoreAllSegments}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground"
-            >
-              <RotateCcw aria-hidden="true" className="size-3.5" />
-              全部恢复
-            </button>
-          </div>
-
-          {cutDetecting ? (
-            <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
-              <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-              正在识别气口…
-            </div>
-          ) : cutDetectError !== null ? (
-            // 错误提示为纯实底，无 backdrop-filter
-            <div className="flex flex-col gap-3 rounded-lg border border-red-500/40 bg-background p-4">
-              <p className="text-sm text-red-600 dark:text-red-400">
-                {cutDetectError}
-              </p>
-              <button
-                type="button"
-                onClick={() => handleConservatismChange(conservatism)}
-                className="inline-flex w-fit items-center gap-1.5 rounded-md border border-red-500/40 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20"
-              >
-                <RotateCcw aria-hidden="true" className="size-3.5" />
-                重试
-              </button>
-            </div>
-          ) : cutSegments.length === 0 ? (
-            <p className="py-6 text-sm text-muted-foreground">
-              暂无片段，切换保守度可重新识别。
-            </p>
-          ) : (
-            <ul className="flex flex-col gap-2">
-              {cutSegments.map((segment, index) => (
-                <li key={segment.id}>
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => {
-                      void handleAudition(
-                        segment.id,
-                        segment.startMs,
-                        segment.endMs,
-                      );
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        void handleAudition(
-                          segment.id,
-                          segment.startMs,
-                          segment.endMs,
-                        );
-                      }
-                    }}
-                    className="flex items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 hover:border-primary/60"
-                  >
-                    <span className="w-10 shrink-0 text-xs font-medium text-muted-foreground">
-                      #{index + 1}
-                    </span>
-                    <span className="w-32 shrink-0 font-mono text-xs text-foreground">
-                      {formatTimecode(segment.startMs)}–{formatTimecode(segment.endMs)}
-                    </span>
-                    <span
-                      className={cn(
-                        "shrink-0 rounded-full px-2 py-0.5 text-[11px]",
-                        segment.kind === "speech"
-                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-                          : "bg-muted text-muted-foreground",
-                      )}
-                    >
-                      {segment.kind === "speech" ? "语音" : "静音"}
-                    </span>
-                    <span className="ml-auto flex items-center gap-2">
-                      <Volume2
-                        aria-hidden="true"
-                        className="size-3.5 text-muted-foreground"
-                      />
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          toggleSegmentKeep(segment.id);
-                        }}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs",
-                          segment.keep
-                            ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300"
-                            : "border-red-300 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-900/30 dark:text-red-300",
-                        )}
-                      >
-                        {segment.keep ? (
-                          <>
-                            <CheckCircle2 aria-hidden="true" className="size-3" />
-                            保留
-                          </>
-                        ) : (
-                          <>
-                            <Scissors aria-hidden="true" className="size-3" />
-                            删除
-                          </>
-                        )}
-                      </button>
-                    </span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <p className="mt-4 text-sm text-muted-foreground">
-            将删除 {removedCount} 段，共 {toSecondsLabel(removedMs)} 秒
-          </p>
-        </section>
+      {workflow === "cut" && asset !== null && (
+        <SegmentReviewList
+          segments={cutSegments}
+          assetId={asset.id}
+          detecting={cutDetecting}
+          error={cutDetectError}
+          onDetect={detectCutSegments}
+          onToggleKeep={toggleSegmentKeep}
+          onRestoreAll={restoreAllSegments}
+        />
       )}
 
       {workflow === "subtitle" && (
