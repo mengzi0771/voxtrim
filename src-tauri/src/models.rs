@@ -1,0 +1,700 @@
+//! 本地模型管理：清单、路径判定、URL 构造、断点续传下载、SHA256 校验与删除。
+//!
+//! 对齐 `docs/spec.md` 第 4.4 节：
+//! * **清单**：[`MODEL_MANIFEST`] 声明 3 个模型的下载文件、字节数与内置 SHA256；
+//! * **断点续传**：`.downloads/<model_id>/<file>.part` 暂存，HTTP Range 续传，
+//!   服务端返回 `200` 时截断重下；
+//! * **完整性**：逐文件校验字节数与 SHA256（未内置校验值时仅告警跳过）；
+//! * **原子落盘**：校验通过后 `rename` 到 `<root>/<model_id>/<file>`。
+//!
+//! # 铁律
+//!
+//! * 生产路径严禁 `.unwrap()` / `.expect()` / `panic!()` / `todo!()`；
+//! * 下载网络/HTTP 非 2xx 一律收敛为 [`ErrorCode::ModelDownloadFailed`]，
+//!   detail 只含主机与状态码，**严禁**写入完整 URL 或任何凭据；
+//! * 取消时**保留** `.part` 以便续传。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
+
+use crate::domain::ModelState;
+use crate::error::{AppError, ErrorCode};
+
+// ---------------------------------------------------------------------------
+// 清单声明
+// ---------------------------------------------------------------------------
+
+/// 单个模型文件在清单中的声明。
+#[derive(Debug, Clone, Copy)]
+pub struct ModelFile {
+    /// 下载后的文件名（必须与 sherpa-onnx CLI 实际读取的文件名一致）。
+    pub name: &'static str,
+    /// 清单声明的完整字节数。
+    pub bytes: u64,
+    /// 内置 SHA256（小写十六进制）。`None` 表示暂未内置校验值。
+    pub sha256: Option<&'static str>,
+}
+
+/// 单个模型的清单声明。
+#[derive(Debug, Clone, Copy)]
+pub struct ModelSpec {
+    /// 模型标识（目录名与前端 `modelId`）。
+    pub id: &'static str,
+    /// 面向用户展示的名称。
+    pub display_name: &'static str,
+    /// GitHub Releases 标签（主源）。
+    pub github_tag: &'static str,
+    /// HuggingFace 仓库路径（镜像源用）。
+    pub hf_repo: &'static str,
+    /// 该模型包含的全部文件声明。
+    pub files: &'static [ModelFile],
+}
+
+/// 全部本地模型清单（恰好 3 项，字节数照抄 `docs/spec.md` 第 4.4 节）。
+///
+/// `sherpa-onnx-whisper-small` 的 SHA256 当前无法离线核实，一律填 `None`
+/// （跳过校验），见 `TODO.md` 待补项。
+pub const MODEL_MANIFEST: &[ModelSpec] = &[
+    ModelSpec {
+        id: "silero-vad-v5",
+        display_name: "Silero VAD v5",
+        github_tag: "asr-models",
+        hf_repo: "k2-fsa/silero-vad-v5",
+        files: &[ModelFile {
+            name: "silero_vad.onnx",
+            bytes: 2_313_101,
+            sha256: Some("6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396"),
+        }],
+    },
+    ModelSpec {
+        id: "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8",
+        display_name: "SenseVoice 中文增强版（推荐）",
+        github_tag: "asr-models",
+        hf_repo: "k2-fsa/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8",
+        files: &[
+            ModelFile {
+                name: "model.int8.onnx",
+                bytes: 239_233_841,
+                sha256: Some(
+                    "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+                ),
+            },
+            ModelFile {
+                name: "tokens.txt",
+                bytes: 315_894,
+                sha256: Some(
+                    "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+                ),
+            },
+        ],
+    },
+    ModelSpec {
+        id: "sherpa-onnx-whisper-small",
+        display_name: "Whisper Small 多语种兜底",
+        github_tag: "asr-models",
+        hf_repo: "k2-fsa/sherpa-onnx-whisper-small",
+        files: &[
+            ModelFile {
+                name: "small-encoder.int8.onnx",
+                bytes: 112_442_483,
+                sha256: None,
+            },
+            ModelFile {
+                name: "small-decoder.int8.onnx",
+                bytes: 262_226_114,
+                sha256: None,
+            },
+            ModelFile {
+                name: "small-tokens.txt",
+                bytes: 816_730,
+                sha256: None,
+            },
+        ],
+    },
+];
+
+// ---------------------------------------------------------------------------
+// 路径与状态判定（纯逻辑）
+// ---------------------------------------------------------------------------
+
+/// 模型正式安装目录：`<root>/<model_id>/`。
+#[must_use]
+pub fn model_dir(root: &Path, spec: &ModelSpec) -> PathBuf {
+    root.join(spec.id)
+}
+
+/// 断点续传暂存目录：`<root>/.downloads/<model_id>/`。
+#[must_use]
+pub fn download_dir(root: &Path, spec: &ModelSpec) -> PathBuf {
+    root.join(".downloads").join(spec.id)
+}
+
+/// `<download_dir>/<file>.part`。
+#[must_use]
+pub fn part_path(root: &Path, spec: &ModelSpec, file: &ModelFile) -> PathBuf {
+    download_dir(root, spec).join(format!("{}.part", file.name))
+}
+
+/// 判定单个模型当前状态。
+///
+/// 顺序：全部文件存在且字节数吻合 → `Ready`；否则存在任一 `.part` → `Downloading`；
+/// 否则 `NotDownloaded`。`ChecksumFailed` 不由此函数返回（仅在下载校验失败时瞬时发射）。
+#[must_use]
+pub fn detect_state(root: &Path, spec: &ModelSpec) -> (ModelState, Option<u64>) {
+    let dir = model_dir(root, spec);
+    if !spec.files.is_empty() {
+        let mut total: u64 = 0;
+        let mut all_present = true;
+        for file in spec.files {
+            match std::fs::metadata(dir.join(file.name)) {
+                Ok(meta) if meta.len() == file.bytes => total += meta.len(),
+                _ => {
+                    all_present = false;
+                    break;
+                }
+            }
+        }
+        if all_present {
+            return (ModelState::Ready, Some(total));
+        }
+    }
+
+    if dir_has_part(&download_dir(root, spec)) {
+        return (ModelState::Downloading, None);
+    }
+
+    (ModelState::NotDownloaded, None)
+}
+
+/// 目录下是否存在任一 `.part` 文件。
+fn dir_has_part(dir: &Path) -> bool {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return false,
+    };
+    entries.filter_map(Result::ok).any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.ends_with(".part"))
+    })
+}
+
+// ---------------------------------------------------------------------------
+// URL 构造（纯逻辑）
+// ---------------------------------------------------------------------------
+
+/// 主源（GitHub Releases）：
+/// `https://github.com/k2-fsa/sherpa-onnx/releases/download/<tag>/<name>`。
+#[must_use]
+pub fn primary_url(spec: &ModelSpec, file: &ModelFile) -> String {
+    format!(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/{}/{}",
+        spec.github_tag, file.name
+    )
+}
+
+/// 镜像源：`<mirror>/<hf_repo>/resolve/main/<name>`，`mirror` 尾部斜杠归一化。
+///
+/// `mirror` 为 `None` / 空串 / 纯空白时返回 `None`。`"https://hf-mirror.com"`、
+/// `"https://hf-mirror.com/"`、`"https://hf-mirror.com///"` 产出完全相同的 URL。
+#[must_use]
+pub fn mirror_url(mirror: Option<&str>, spec: &ModelSpec, file: &ModelFile) -> Option<String> {
+    let trimmed = mirror?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let base = trimmed.trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{base}/{}/resolve/main/{}",
+        spec.hf_repo, file.name
+    ))
+}
+
+/// Range 请求头值：`bytes=<start>-`；`start == 0` 时返回 `None`（整文件 GET，不带 Range）。
+#[must_use]
+pub fn range_header(start: u64) -> Option<String> {
+    if start == 0 {
+        None
+    } else {
+        Some(format!("bytes={start}-"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 下载注册表
+// ---------------------------------------------------------------------------
+
+/// 模型下载取消注册表：`model_id -> CancellationToken`。
+///
+/// 由 Tauri `.manage()` 托管为 `Arc<ModelDownloads>`，供 `commands` 查询/取消。
+#[derive(Debug, Default)]
+pub struct ModelDownloads {
+    inner: Mutex<HashMap<String, CancellationToken>>,
+}
+
+impl ModelDownloads {
+    /// 构造空注册表。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 锁定内部映射；中毒时取回内部数据继续使用（不 panic）。
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, CancellationToken>> {
+        match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// 尝试预留一个下载槽位：已存在同名下载返回 `None`，否则插入并返回新 token。
+    #[must_use]
+    pub fn try_begin(&self, model_id: &str) -> Option<CancellationToken> {
+        let mut map = self.lock();
+        if map.contains_key(model_id) {
+            return None;
+        }
+        let token = CancellationToken::new();
+        map.insert(model_id.to_string(), token.clone());
+        Some(token)
+    }
+
+    /// 取消同名下载（若存在）；不存在时幂等无操作。条目由后台任务结束后移除。
+    pub fn cancel(&self, model_id: &str) {
+        if let Some(token) = self.lock().get(model_id) {
+            token.cancel();
+        }
+    }
+
+    /// 移除下载条目（后台任务结束时调用）。
+    pub fn remove(&self, model_id: &str) {
+        self.lock().remove(model_id);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 下载与校验
+// ---------------------------------------------------------------------------
+
+/// 下载进度回调（节流由调用方负责）。
+pub type ProgressFn<'a> = &'a (dyn Fn(u64, u64) + Send + Sync);
+
+/// 构造取消错误（保留 `.part`）。
+fn cancelled_error() -> AppError {
+    AppError::new(ErrorCode::TaskCancelled, "模型下载已取消，已保留断点续传进度")
+}
+
+/// 构造 IO 错误。
+fn io_error(context: &str, error: &std::io::Error) -> AppError {
+    AppError::new(ErrorCode::InternalIoError, format!("{context}：{error}"))
+}
+
+/// 构造下载失败错误。
+fn download_failed(detail: impl Into<String>) -> AppError {
+    AppError::new(ErrorCode::ModelDownloadFailed, detail)
+}
+
+/// 从 URL 中提取主机，仅用于脱敏的排障 detail（不含 query / 凭据）。
+fn host_of(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(parsed) => parsed.host_str().unwrap_or("<unknown>").to_string(),
+        Err(_) => "<unknown>".to_string(),
+    }
+}
+
+/// 下载单个模型全部文件；`cancel` 触发时保留 `.part` 并返回 [`ErrorCode::TaskCancelled`]。
+///
+/// # Errors
+///
+/// 尺寸不符返回 [`ErrorCode::ModelDownloadFailed`]；校验失败返回
+/// [`ErrorCode::ModelChecksumMismatch`]；取消返回 [`ErrorCode::TaskCancelled`]；
+/// 目录/文件 IO 失败返回 [`ErrorCode::InternalIoError`]。
+pub async fn download_model(
+    client: &reqwest::Client,
+    root: &Path,
+    spec: &ModelSpec,
+    mirror: Option<&str>,
+    cancel: &CancellationToken,
+    on_progress: ProgressFn<'_>,
+) -> Result<(), AppError> {
+    let target_dir = model_dir(root, spec);
+    let staging = download_dir(root, spec);
+    if let Err(error) = tokio::fs::create_dir_all(&staging).await {
+        return Err(io_error("创建模型下载暂存目录失败", &error));
+    }
+
+    let total_bytes: u64 = spec.files.iter().map(|file| file.bytes).sum();
+    let mut base_downloaded: u64 = 0;
+
+    for file in spec.files {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+
+        let part = part_path(root, spec, file);
+        let start = match tokio::fs::metadata(&part).await {
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        };
+
+        let target_url = mirror_url(mirror, spec, file).unwrap_or_else(|| primary_url(spec, file));
+        let host = host_of(&target_url);
+
+        let mut request = client.get(&target_url);
+        if let Some(range) = range_header(start) {
+            request = request.header(reqwest::header::RANGE, range);
+        }
+        let mut response = match request.send().await {
+            Ok(response) => response,
+            Err(_) => {
+                return Err(download_failed(format!(
+                    "模型下载请求失败：主机 {host} 网络异常"
+                )))
+            }
+        };
+
+        let status = response.status();
+        if !status.is_success() {
+            return Err(download_failed(format!(
+                "模型下载失败：主机 {host} 返回状态码 {}",
+                status.as_u16()
+            )));
+        }
+
+        // 仅当服务端确认 206（部分内容）才视为续传成功；否则从 0 截断重下。
+        let resume_from = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+            start
+        } else {
+            0
+        };
+
+        let opened = if resume_from > 0 {
+            tokio::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&part)
+                .await
+        } else {
+            tokio::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&part)
+                .await
+        };
+        let mut writer = match opened {
+            Ok(writer) => writer,
+            Err(error) => return Err(io_error("打开模型暂存文件失败", &error)),
+        };
+
+        let mut written = resume_from;
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
+                    let _ = writer.flush().await;
+                    return Err(cancelled_error());
+                }
+                result = response.chunk() => match result {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => break,
+                    Err(error) => {
+                        return Err(download_failed(format!(
+                            "读取模型响应流失败：主机 {host}：{error}"
+                        )))
+                    }
+                },
+            };
+            if let Err(error) = writer.write_all(&chunk).await {
+                return Err(io_error("写入模型暂存文件失败", &error));
+            }
+            written += chunk.len() as u64;
+            on_progress(base_downloaded.saturating_add(written), total_bytes);
+        }
+        let _ = writer.flush().await;
+        drop(writer);
+
+        // 尺寸与 SHA256 校验（失败时删除 .part）。
+        validate_part(&part, spec.id, file).await?;
+
+        // 原子重命名到正式目录。
+        if let Err(error) = tokio::fs::create_dir_all(&target_dir).await {
+            return Err(io_error("创建模型安装目录失败", &error));
+        }
+        let destination = target_dir.join(file.name);
+        if tokio::fs::metadata(&destination).await.is_ok() {
+            if let Err(error) = tokio::fs::remove_file(&destination).await {
+                return Err(io_error("删除旧模型文件失败", &error));
+            }
+        }
+        if let Err(error) = tokio::fs::rename(&part, &destination).await {
+            return Err(io_error("模型文件原子重命名失败", &error));
+        }
+
+        base_downloaded = base_downloaded.saturating_add(file.bytes);
+    }
+
+    match tokio::fs::remove_dir(&staging).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(dir = %staging.display(), %error, "删除空的模型暂存目录失败（已忽略）");
+        }
+    }
+
+    Ok(())
+}
+
+/// 校验单个 `.part`：尺寸不符 → [`ErrorCode::ModelDownloadFailed`]；
+/// SHA256 不符 → [`ErrorCode::ModelChecksumMismatch`]。失败均删除 `.part`。
+async fn validate_part(part: &Path, model_id: &str, file: &ModelFile) -> Result<(), AppError> {
+    let actual = match tokio::fs::metadata(part).await {
+        Ok(meta) => meta.len(),
+        Err(error) => return Err(io_error("读取模型文件元数据失败", &error)),
+    };
+    if actual != file.bytes {
+        let _ = tokio::fs::remove_file(part).await;
+        return Err(download_failed(format!(
+            "模型文件 {} 大小不符：期望 {} 字节，实际 {} 字节",
+            file.name, file.bytes, actual
+        )));
+    }
+
+    match file.sha256 {
+        Some(expected) => {
+            let actual_hex = sha256_file(part).await?;
+            if !actual_hex.eq_ignore_ascii_case(expected) {
+                let _ = tokio::fs::remove_file(part).await;
+                return Err(AppError::new(
+                    ErrorCode::ModelChecksumMismatch,
+                    format!(
+                        "模型文件 {} 校验失败：期望 {}，实际 {}",
+                        file.name, expected, actual_hex
+                    ),
+                ));
+            }
+        }
+        None => {
+            tracing::warn!(
+                model_id,
+                file = file.name,
+                "该模型文件未内置 SHA256 校验值，本次跳过完整性校验"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// 流式计算文件 SHA256，返回小写十六进制字符串。
+async fn sha256_file(path: &Path) -> Result<String, AppError> {
+    use sha2::{Digest, Sha256};
+
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(error) => return Err(io_error("打开待校验文件失败", &error)),
+    };
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = match file.read(&mut buffer).await {
+            Ok(read) => read,
+            Err(error) => return Err(io_error("读取待校验文件失败", &error)),
+        };
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    Ok(hex_lower(digest.as_ref()))
+}
+
+/// 字节切片转小写十六进制（手写，避免引入 `hex` 依赖）。
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
+// ---------------------------------------------------------------------------
+// 删除
+// ---------------------------------------------------------------------------
+
+/// 删除模型正式目录与对应 `.downloads` 暂存目录（均不存在时幂等成功）。
+///
+/// # Errors
+///
+/// 目录存在但删除失败时返回 [`ErrorCode::InternalIoError`]。
+pub async fn delete_model(root: &Path, spec: &ModelSpec) -> Result<(), AppError> {
+    remove_dir_all_if_exists(&model_dir(root, spec)).await?;
+    remove_dir_all_if_exists(&download_dir(root, spec)).await?;
+    Ok(())
+}
+
+/// 删除目录，`NotFound` 视为成功。
+async fn remove_dir_all_if_exists(dir: &Path) -> Result<(), AppError> {
+    match tokio::fs::remove_dir_all(dir).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(
+            &format!("删除模型目录失败：{}", dir.display()),
+            &error,
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_FILE: ModelFile = ModelFile {
+        name: "model.onnx",
+        bytes: 3,
+        sha256: None,
+    };
+
+    const TEST_SPEC: ModelSpec = ModelSpec {
+        id: "test-model",
+        display_name: "Test Model",
+        github_tag: "asr-models",
+        hf_repo: "org/repo",
+        files: &[TEST_FILE],
+    };
+
+    fn temp_root() -> PathBuf {
+        // 首选系统临时目录；受限沙箱下 TEMP 可能不可写，回退到仓库 `target/tmp`
+        //（位于工作区且被 `.gitignore` 忽略，绝不污染仓库根目录）。
+        let primary = std::env::temp_dir().join(format!("voxtrim-models-test-{}", uuid::Uuid::new_v4()));
+        if std::fs::create_dir_all(&primary).is_ok() {
+            return primary;
+        }
+        let fallback = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("tmp")
+            .join(format!("voxtrim-models-test-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&fallback);
+        fallback
+    }
+
+    #[test]
+    fn primary_url_matches_github_release_layout() {
+        assert_eq!(
+            primary_url(&TEST_SPEC, &TEST_FILE),
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/model.onnx"
+        );
+    }
+
+    #[test]
+    fn mirror_url_normalizes_trailing_slashes() {
+        let expected = Some("https://hf-mirror.com/org/repo/resolve/main/model.onnx".to_string());
+        assert_eq!(mirror_url(None, &TEST_SPEC, &TEST_FILE), None);
+        assert_eq!(mirror_url(Some(""), &TEST_SPEC, &TEST_FILE), None);
+        assert_eq!(mirror_url(Some("   "), &TEST_SPEC, &TEST_FILE), None);
+        assert_eq!(
+            mirror_url(Some("https://hf-mirror.com"), &TEST_SPEC, &TEST_FILE),
+            expected
+        );
+        assert_eq!(
+            mirror_url(Some("https://hf-mirror.com/"), &TEST_SPEC, &TEST_FILE),
+            expected
+        );
+        assert_eq!(
+            mirror_url(Some("https://hf-mirror.com///"), &TEST_SPEC, &TEST_FILE),
+            expected
+        );
+    }
+
+    #[test]
+    fn range_header_none_for_zero_start() {
+        assert_eq!(range_header(0), None);
+    }
+
+    #[test]
+    fn range_header_formats_open_ended_range() {
+        assert_eq!(range_header(1), Some("bytes=1-".to_string()));
+        assert_eq!(range_header(1024), Some("bytes=1024-".to_string()));
+    }
+
+    #[test]
+    fn detect_state_not_downloaded_when_dirs_absent() {
+        let root = temp_root();
+        std::fs::create_dir_all(&root).expect("应可创建临时根目录");
+        let (state, installed) = detect_state(&root, &TEST_SPEC);
+        assert_eq!(state, ModelState::NotDownloaded);
+        assert_eq!(installed, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detect_state_downloading_when_only_part_exists() {
+        let root = temp_root();
+        let staging = download_dir(&root, &TEST_SPEC);
+        std::fs::create_dir_all(&staging).expect("应可创建暂存目录");
+        std::fs::write(staging.join("model.onnx.part"), b"x").expect("应可写入 .part");
+        let (state, installed) = detect_state(&root, &TEST_SPEC);
+        assert_eq!(state, ModelState::Downloading);
+        assert_eq!(installed, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detect_state_ready_when_all_files_match_declared_bytes() {
+        let root = temp_root();
+        let installed_dir = model_dir(&root, &TEST_SPEC);
+        std::fs::create_dir_all(&installed_dir).expect("应可创建安装目录");
+        std::fs::write(installed_dir.join(TEST_FILE.name), b"abc").expect("应可写入模型文件");
+        let (state, installed) = detect_state(&root, &TEST_SPEC);
+        assert_eq!(state, ModelState::Ready);
+        assert_eq!(installed, Some(3));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn checksum_mismatch_removes_part_and_reports_code() {
+        const BAD_FILE: ModelFile = ModelFile {
+            name: "bad.onnx",
+            bytes: 4,
+            sha256: Some("0000000000000000000000000000000000000000000000000000000000000000"),
+        };
+        let root = temp_root();
+        let staging = download_dir(&root, &TEST_SPEC);
+        std::fs::create_dir_all(&staging).expect("应可创建暂存目录");
+        let part = staging.join("bad.onnx.part");
+        // 字节数正确（4），但内容错误，必然触发 SHA256 不匹配。
+        std::fs::write(&part, b"abcd").expect("应可写入 .part");
+
+        let error = validate_part(&part, "test-model", &BAD_FILE)
+            .await
+            .expect_err("错误内容必须返回校验失败");
+        assert_eq!(error.code, ErrorCode::ModelChecksumMismatch);
+        assert!(!part.exists(), "校验失败后 .part 必须被删除");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn manifest_has_three_models_and_positive_sizes() {
+        assert_eq!(MODEL_MANIFEST.len(), 3, "清单必须恰好包含 3 个模型");
+        for spec in MODEL_MANIFEST {
+            assert!(!spec.files.is_empty(), "模型 {} 的文件列表不得为空", spec.id);
+            for file in spec.files {
+                assert!(file.bytes > 0, "文件 {} 的字节数必须为正", file.name);
+            }
+        }
+    }
+}

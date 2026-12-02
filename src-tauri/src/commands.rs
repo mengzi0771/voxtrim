@@ -6,9 +6,8 @@
 //!   `set_remote_api_key`、`reveal_in_folder`、`probe_media` 与 `release_asset`
 //!   （`M2-01` 接入 [`crate::media_io`]），以及冷启动清道夫
 //!   [`cold_start_scavenger`]。
-//! * **占位桩**：VAD、字幕、任务调度与模型管理相关的 8 个命令，
-//!   统一返回 [`ErrorCode::InternalIoError`] 并附带明确的中文说明，
-//!   保证 IPC 签名完备、前端可先行对接（真实实现由 `M2`/`M3` 各原子任务接入）。
+//! * **真实实现（模型管理）**：`M3-03a` 接入 [`crate::models`]，落地模型清单、
+//!   HTTP Range 断点续传、SHA256 校验与原子落盘。
 //!
 //! # 铁律
 //!
@@ -18,20 +17,22 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tauri::path::BaseDirectory;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::compress;
 use crate::config_store::{self, AppSettings, AppSettingsPatch};
 use crate::domain::{
-    AsrEngineKind, CutDetectConfig, CutSegment, EnvironmentReport, MediaAsset, ModelStatus,
-    SubtitleConfig, TaskRequest,
+    AsrEngineKind, CutDetectConfig, CutSegment, EnvironmentReport, MediaAsset,
+    ModelDownloadProgress, ModelState, ModelStatus, SubtitleConfig, TaskRequest,
 };
 use crate::env_check::{self, BIN_FFMPEG};
 use crate::error::{AppError, ErrorCode};
 use crate::media_io;
+use crate::models;
 use crate::pipeline;
 use crate::secrets;
 use crate::subtitle::{
@@ -44,18 +45,6 @@ use crate::task_runner::{
     BoxJobFuture, CancelReport, JobExecutor, JobRequest, TaskContext, TaskRunner,
 };
 use crate::vad_cut::{self, MediaRegistry};
-
-/// 占位桩统一错误文案。
-const NOT_IMPLEMENTED: &str = "该功能尚未实现，将在后续任务中接入";
-
-/// 构造「功能尚未实现」错误。
-fn not_implemented() -> AppError {
-    AppError::with_message(
-        ErrorCode::InternalIoError,
-        NOT_IMPLEMENTED,
-        "M1-03b 仅注册 IPC 命令桩，具体实现在后续原子任务中接入。",
-    )
-}
 
 /// 把 Tauri 路径解析错误收敛为结构化 [`AppError`]。
 fn path_error(context: &str, error: &tauri::Error) -> AppError {
@@ -74,6 +63,34 @@ fn app_cache_dir(app: &AppHandle) -> Result<std::path::PathBuf, AppError> {
     app.path()
         .app_cache_dir()
         .map_err(|error| path_error("无法定位应用缓存目录", &error))
+}
+
+/// 解析 `app_data_dir`（模型安装与暂存目录的根，与既有 `app_config_dir` 同风格）。
+///
+/// # Errors
+///
+/// Tauri 路径 API 不可用时返回 [`ErrorCode::InternalIoError`]。
+fn app_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, AppError> {
+    app.path()
+        .app_data_dir()
+        .map_err(|error| path_error("无法定位应用数据目录", &error))
+}
+
+/// 按 `model_id` 在清单中查找，未命中返回 [`ErrorCode::ModelMissing`]。
+///
+/// # Errors
+///
+/// 清单中不存在该 `model_id` 时返回 [`ErrorCode::ModelMissing`]。
+fn find_model_spec(model_id: &str) -> Result<&'static models::ModelSpec, AppError> {
+    models::MODEL_MANIFEST
+        .iter()
+        .find(|spec| spec.id == model_id)
+        .ok_or_else(|| {
+            AppError::new(
+                ErrorCode::ModelMissing,
+                format!("未知模型标识：{model_id}"),
+            )
+        })
 }
 
 /// 动态放行本地媒体路径到 Tauri 资源协议 scope（供 WebView 内 `<video>` / `<audio>`
@@ -868,50 +885,209 @@ async fn build_pipeline_deps(
 }
 
 // ---------------------------------------------------------------------------
-// 占位桩（M3 接入）
+// 模型管理（M3-03a）
 // ---------------------------------------------------------------------------
 
-/// 列出全部模型状态（`M3-03` 接入）。
-///
-/// # Errors
-///
-/// 始终返回「尚未实现」错误。
-#[tauri::command]
-pub async fn list_models() -> Result<Vec<ModelStatus>, AppError> {
-    Err(not_implemented())
+/// 模型下载进度事件名（前端按 `voxtrim://model-progress` 订阅）。
+const EVENT_MODEL_PROGRESS: &str = "voxtrim://model-progress";
+
+/// 发射模型下载进度事件；序列化/派发失败仅告警，不打断下载任务。
+fn emit_model_progress(
+    app: &AppHandle,
+    model_id: &str,
+    state: ModelState,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+) {
+    let percent = if total_bytes == 0 {
+        0.0
+    } else {
+        (downloaded_bytes as f64 / total_bytes as f64 * 100.0) as f32
+    };
+    let payload = ModelDownloadProgress {
+        model_id: model_id.to_string(),
+        state,
+        downloaded_bytes,
+        total_bytes,
+        percent,
+    };
+    if let Err(error) = app.emit(EVENT_MODEL_PROGRESS, payload) {
+        tracing::warn!(%error, "模型下载进度事件发射失败");
+    }
 }
 
-/// 启动模型断点续传下载（`M3-03` 接入）。
-///
-/// # Errors
-///
-/// 始终返回「尚未实现」错误。
-#[tauri::command]
-pub async fn download_model(model_id: String, mirror_url: Option<String>) -> Result<(), AppError> {
-    let _ = (model_id, mirror_url);
-    Err(not_implemented())
+/// 取回下载取消注册表（`Arc<ModelDownloads>`，由 `lib.rs` 托管）。
+fn model_downloads(app: &AppHandle) -> Arc<models::ModelDownloads> {
+    app.state::<Arc<models::ModelDownloads>>().inner().clone()
 }
 
-/// 取消模型下载并保留 `.part` 以便续传（`M3-03` 接入）。
+/// 列出全部模型状态。
 ///
 /// # Errors
 ///
-/// 始终返回「尚未实现」错误。
+/// 无法定位 `app_data_dir` 时返回 [`AppError`]。
 #[tauri::command]
-pub async fn cancel_model_download(model_id: String) -> Result<(), AppError> {
-    let _ = model_id;
-    Err(not_implemented())
+pub async fn list_models(app: AppHandle) -> Result<Vec<ModelStatus>, AppError> {
+    let root = app_data_dir(&app)?.join("models");
+    let statuses: Vec<ModelStatus> = models::MODEL_MANIFEST
+        .iter()
+        .map(|spec| {
+            let (state, installed_bytes) = models::detect_state(&root, spec);
+            let expected_bytes = spec.files.iter().map(|file| file.bytes).sum();
+            ModelStatus {
+                model_id: spec.id.to_string(),
+                display_name: spec.display_name.to_string(),
+                state,
+                installed_bytes,
+                expected_bytes,
+            }
+        })
+        .collect();
+    Ok(statuses)
 }
 
-/// 删除本地模型目录释放空间（`M3-03` 接入）。
+/// 启动模型断点续传下载（命令立即返回，后台任务持续推进）。
 ///
 /// # Errors
 ///
-/// 始终返回「尚未实现」错误。
+/// 未知模型返回 [`ErrorCode::ModelMissing`]；同名下载进行中返回
+/// [`ErrorCode::TaskBusy`]；无法定位数据目录或初始化 HTTP 客户端失败时返回对应错误。
 #[tauri::command]
-pub async fn delete_model(model_id: String) -> Result<(), AppError> {
-    let _ = model_id;
-    Err(not_implemented())
+pub async fn download_model(
+    app: AppHandle,
+    model_id: String,
+    mirror_url: Option<String>,
+) -> Result<(), AppError> {
+    let root = app_data_dir(&app)?.join("models");
+    let spec = find_model_spec(&model_id)?;
+
+    // 已就绪则幂等返回，不重下。
+    if models::detect_state(&root, spec).0 == ModelState::Ready {
+        return Ok(());
+    }
+
+    let registry = model_downloads(&app);
+    let token = match registry.try_begin(&model_id) {
+        Some(token) => token,
+        None => {
+            return Err(AppError::new(
+                ErrorCode::TaskBusy,
+                "该模型正在下载中，请等待完成或先取消",
+            ))
+        }
+    };
+
+    let client = match reqwest::Client::builder().build() {
+        Ok(client) => client,
+        Err(error) => {
+            registry.remove(&model_id);
+            return Err(AppError::new(
+                ErrorCode::ModelDownloadFailed,
+                format!("初始化 HTTP 客户端失败：{error}"),
+            ));
+        }
+    };
+
+    let total_bytes: u64 = spec.files.iter().map(|file| file.bytes).sum();
+
+    // 进度节流：≥ 150ms 才发射一次；`Fn` 不能直接改状态，用 `Mutex<Option<Instant>>` 承载。
+    let progress_app = app.clone();
+    let progress_model_id = model_id.clone();
+    let last_emit: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let on_progress = move |downloaded: u64, total: u64| {
+        let mut last = match last_emit.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let now = Instant::now();
+        let should_emit = match *last {
+            Some(previous) => now.duration_since(previous) >= Duration::from_millis(150),
+            None => true,
+        };
+        if !should_emit {
+            return;
+        }
+        *last = Some(now);
+        drop(last);
+        emit_model_progress(
+            &progress_app,
+            &progress_model_id,
+            ModelState::Downloading,
+            downloaded,
+            total,
+        );
+    };
+
+    emit_model_progress(&app, &model_id, ModelState::Downloading, 0, total_bytes);
+
+    let task_app = app.clone();
+    let task_model_id = model_id.clone();
+    let task_registry = Arc::clone(&registry);
+    tauri::async_runtime::spawn(async move {
+        let result = models::download_model(
+            &client,
+            &root,
+            spec,
+            mirror_url.as_deref(),
+            &token,
+            &on_progress,
+        )
+        .await;
+        match result {
+            Ok(()) => emit_model_progress(
+                &task_app,
+                &task_model_id,
+                ModelState::Ready,
+                total_bytes,
+                total_bytes,
+            ),
+            Err(error) => {
+                if error.code == ErrorCode::ModelChecksumMismatch {
+                    emit_model_progress(
+                        &task_app,
+                        &task_model_id,
+                        ModelState::ChecksumFailed,
+                        0,
+                        total_bytes,
+                    );
+                }
+                tracing::warn!(
+                    code = error.code.as_str(),
+                    detail = %error.detail,
+                    model_id = %task_model_id,
+                    "模型下载失败"
+                );
+            }
+        }
+        task_registry.remove(&task_model_id);
+    });
+
+    Ok(())
+}
+
+/// 取消模型下载并保留 `.part` 以便续传。
+///
+/// # Errors
+///
+/// 当前实现不返回错误；不存在同名下载时幂等成功。
+#[tauri::command]
+pub async fn cancel_model_download(app: AppHandle, model_id: String) -> Result<(), AppError> {
+    model_downloads(&app).cancel(&model_id);
+    Ok(())
+}
+
+/// 删除本地模型目录释放空间（先取消同名下载，再删除正式与暂存目录）。
+///
+/// # Errors
+///
+/// 未知模型返回 [`ErrorCode::ModelMissing`]；目录删除失败返回
+/// [`ErrorCode::InternalIoError`]。
+#[tauri::command]
+pub async fn delete_model(app: AppHandle, model_id: String) -> Result<(), AppError> {
+    let spec = find_model_spec(&model_id)?;
+    let root = app_data_dir(&app)?.join("models");
+    model_downloads(&app).cancel(&model_id);
+    models::delete_model(&root, spec).await
 }
 
 // ---------------------------------------------------------------------------

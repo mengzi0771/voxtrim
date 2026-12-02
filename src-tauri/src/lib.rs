@@ -13,10 +13,9 @@
 //! * [`vad_cut`]：Silero VAD 检测、分段合并/缓冲、试听切片与无爆音拼接（`M2-03`）；
 //! * [`subtitle`]：`AsrEngine` 抽象、本地/远程适配器、SRT/TXT/ASS 生成与硬字幕烧录（`M2-04`）；
 //! * [`compress`]：目标体积码率/分辨率自适应计算器与编码策略抽象（`M2-05`）；
+//! * [`models`]：模型清单、断点续传下载、SHA256 校验与删除（`M3-03a`）；
 //! * [`commands`]：16 个 Tauri IPC 命令（含 `M2-06a` 的 `pick_output_dir`）与冷启动清道夫
-//!   （`M1-03b` / `M2-01`～`M2-05` / `M2-06a`）。
-//!
-//! 尚未实现（留待各自原子任务）：`models`。
+//!   （`M1-03b` / `M2-01`～`M2-05` / `M2-06a` / `M3-03a`）。
 //!
 //! 健壮性约束（AGENTS.md 第 6.1 节）：本文件及所有生产代码路径
 //! 严禁出现 `.unwrap()`、`.expect()`、`panic!()`、`todo!()`。
@@ -33,6 +32,7 @@ pub mod env_check;
 pub mod ffmpeg_runner;
 pub mod error;
 pub mod media_io;
+pub mod models;
 pub mod pipeline;
 pub mod process_guard;
 pub mod secrets;
@@ -81,6 +81,8 @@ pub fn run() -> Result<(), tauri::Error> {
             )));
             // 进程内素材注册表：随进程生命周期，不落盘（M2-03）。
             app.manage(Arc::new(vad_cut::MediaRegistry::new()));
+            // 模型下载取消注册表：`modelId -> CancellationToken`（M3-03a）。
+            app.manage(Arc::new(models::ModelDownloads::new()));
             tracing::info!(removed, "VoxTrim 启动初始化完成");
             Ok(())
         })

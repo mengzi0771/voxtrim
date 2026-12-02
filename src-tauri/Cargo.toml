@@ -41,6 +41,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process
 tokio-util = { version = "0.7", features = ["rt"] }
 # 生成 asset_id / job_id（UUID v4）
 uuid = { version = "1", features = ["v4"] }
+# 模型文件 SHA256 完整性校验（M3-03a）。纯 Rust 实现，无 C 构建步骤。
+sha2 = "0.11"
 # 结构化日志，替代裸 println!；正式滚动文件日志留 M3 补齐。
 # 注意：`tracing` 的实际发布线为 0.1.x，仅 `tracing-subscriber` 为 0.3.x。
 tracing = "0.1"
