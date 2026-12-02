@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::compress;
 use crate::config_store::{self, AppSettings, AppSettingsPatch};
@@ -72,6 +73,29 @@ fn app_cache_dir(app: &AppHandle) -> Result<std::path::PathBuf, AppError> {
     app.path()
         .app_cache_dir()
         .map_err(|error| path_error("无法定位应用缓存目录", &error))
+}
+
+/// 动态放行本地媒体路径到 Tauri 资源协议 scope（供 WebView 内 `<video>` / `<audio>`
+/// 经前端 `convertFileSrc` 加载）。
+///
+/// 仅对目标文件的**父目录**做单层（`recursive = false`）放行：既能覆盖该文件本身，
+/// 又不引入递归通配。放行失败只记录 `tracing::warn!`，**绝不阻断**探测或切片主流程
+/// —— 宁可播放器偶发黑屏，也不能让素材导入/试听切片因 scope 问题失败。
+///
+/// 该 helper 是 `M2-06a` 及后续 `M2-06b` 复用统一口径的唯一入口。
+fn allow_media_path(app: &AppHandle, path: &str) {
+    let Some(parent) = Path::new(path).parent() else {
+        tracing::warn!(path, "媒体路径没有父目录，跳过 asset scope 放行");
+        return;
+    };
+    if let Err(error) = app.asset_protocol_scope().allow_directory(parent, false) {
+        tracing::warn!(
+            path,
+            dir = %parent.display(),
+            %error,
+            "asset scope 放行失败，预览可能无法加载（已忽略，不阻断主流程）"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -208,10 +232,59 @@ pub async fn reveal_in_folder(path: String) -> Result<(), AppError> {
 }
 
 // ---------------------------------------------------------------------------
+// 原生目录选择（M2-06a）
+// ---------------------------------------------------------------------------
+
+/// 弹出系统原生目录选择框，返回用户选定的目录绝对路径（用户取消返回 `None`）。
+///
+/// Windows 下返回的路径保留反斜杠原样，例如 `C:\Users\me\Desktop`。实现采用
+/// dialog 插件的**非阻塞回调**形式，并用一次性通道把回调结果桥接回 async 命令，
+/// 全程不阻塞 async runtime（**严禁**在 async fn 中直接调用 `blocking_pick_folder`）。
+///
+/// # Errors
+///
+/// 目录选择框无法打开（主线程派发失败或回调通道意外关闭），或选择结果无法转换为
+/// 本地文件路径时返回 [`ErrorCode::InternalIoError`]。
+#[tauri::command]
+pub async fn pick_output_dir(app: AppHandle) -> Result<Option<String>, AppError> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    // dialog 插件内部经 `run_on_main_thread` 派发到主线程，完成后触发回调。
+    app.dialog().file().pick_folder(move |folder_path| {
+        // 接收端在下方 `receiver.await`；若命令已被放弃则忽略发送失败。
+        let _ = sender.send(folder_path);
+    });
+
+    let folder = receiver.await.map_err(|_| {
+        AppError::with_message(
+            ErrorCode::InternalIoError,
+            "无法打开目录选择框",
+            "目录选择框回调通道意外关闭（事件循环已退出或主线程派发失败）。",
+        )
+    })?;
+
+    match folder {
+        None => Ok(None),
+        Some(file_path) => {
+            let path = file_path.into_path().map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::InternalIoError,
+                    "无法打开目录选择框",
+                    format!("所选目录无法转换为本地文件路径：{error}"),
+                )
+            })?;
+            Ok(Some(path.to_string_lossy().into_owned()))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 占位桩（M2 / M3 接入）
 // ---------------------------------------------------------------------------
 
 /// 探测媒体信息并创建素材工作区（`M2-01` 接入，`M2-03` 登记进程内注册表）。
+///
+/// 探测成功后将 `source_path` 与 `preview_path` 两个文件的父目录动态放行到 asset
+/// scope（`M2-06a`），使前端 `convertFileSrc` 能加载本地预览；放行失败仅告警不阻断。
 ///
 /// # Errors
 ///
@@ -228,6 +301,10 @@ pub async fn probe_media(
     path: String,
 ) -> Result<MediaAsset, AppError> {
     let asset = media_io::probe_media_command(&app, &path).await?;
+    // 动态放行预览所依赖的两个路径（Direct 素材二者相同，重复放行幂等）。
+    // 放行失败只告警、不阻断：素材可用性优先于预览可播性。
+    allow_media_path(&app, &asset.source_path);
+    allow_media_path(&app, &asset.preview_path);
     // 登记成功后才算「可用素材」：释放后立即失效，防止已释放素材启动任务
     registry.register(asset.clone());
     Ok(asset)
@@ -237,6 +314,12 @@ pub async fn probe_media(
 ///
 /// 只接受 `asset_id`，绝不接受任意文件系统路径；先注销再清理目录，
 /// 因此清理过程中该素材已无法被任何任务取用。目录不存在时幂等成功。
+///
+/// # Scope 说明
+///
+/// 此处**不**回撤 asset protocol scope 中已放行的目录：Tauri 2 的 scope 允许列表
+/// 随进程生命周期存在、进程退出即失效，回撤既无安全收益，也会引入额外的 API 依赖，
+/// 故按设计保持不回撤。
 ///
 /// # Errors
 ///
@@ -278,7 +361,9 @@ pub async fn detect_vad_segments(
 
 /// 生成目标删减点的试听切片（`M2-03` 接入）。
 ///
-/// 返回切片文件的绝对路径，前端可直接交给 `<audio>` 播放。
+/// 返回切片文件的绝对路径，前端可直接交给 `<audio>` 播放。返回前对该切片文件
+/// 动态放行到 asset scope（`M2-06a`）：Direct 素材在 `probe_media` 时作业目录可能
+/// 尚未创建，此处必须补放行，否则试听切片无法播放。
 ///
 /// # Errors
 ///
@@ -295,7 +380,10 @@ pub async fn render_audition_clip(
     end_ms: u64,
 ) -> Result<String, AppError> {
     let asset = vad_cut::require_asset(&registry, &asset_id)?;
-    vad_cut::render_audition_clip_command(&app, &asset, start_ms, end_ms).await
+    let clip_path = vad_cut::render_audition_clip_command(&app, &asset, start_ms, end_ms).await?;
+    // 切片文件此时已落盘：补放行其父目录（jobs/<asset_id>/），失败仅告警不阻断。
+    allow_media_path(&app, &clip_path);
+    Ok(clip_path)
 }
 
 /// 启动后台单活任务（`M2-02` 接入；`M2-03` 挂载单点气口切除，`M2-04` 挂载字幕提取，

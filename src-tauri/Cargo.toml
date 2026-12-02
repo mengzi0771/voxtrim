@@ -22,7 +22,14 @@ tauri-build = { version = "2.8.0", features = [] }
 tauri = { version = "2.13.0", features = ["test"] }
 
 [dependencies]
-tauri = { version = "2.13.0", features = [] }
+# `protocol-asset`：启用 Tauri 资源协议（asset protocol），让 WebView 内的
+# `<video>` / `<audio>` 能通过 `convertFileSrc` 加载本地 `preview_path` 与试听切片。
+# 该 feature **不在** tauri 默认特性集中，必须显式开启；同时
+# `Manager::asset_protocol_scope()` 也受此 feature 门控。
+tauri = { version = "2.13.0", features = ["protocol-asset"] }
+# 原生目录选择框：仅提供 `DialogExt`（系统原生 dialog），供 `pick_output_dir` 使用。
+# 不引入 `rfd` / `tauri-plugin-fs` / `tauri-plugin-opener` 等未约定依赖。
+tauri-plugin-dialog = "2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.145"
 # 系统原生凭据库：Windows Credential Manager / macOS Keychain（AGENTS.md 第 5.4 节红线）。

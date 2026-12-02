@@ -11,7 +11,8 @@
 //! * [`vad_cut`]：Silero VAD 检测、分段合并/缓冲、试听切片与无爆音拼接（`M2-03`）；
 //! * [`subtitle`]：`AsrEngine` 抽象、本地/远程适配器、SRT/TXT/ASS 生成与硬字幕烧录（`M2-04`）；
 //! * [`compress`]：目标体积码率/分辨率自适应计算器与编码策略抽象（`M2-05`）；
-//! * [`commands`]：15 个 Tauri IPC 命令与冷启动清道夫（`M1-03b` / `M2-01`～`M2-05`）。
+//! * [`commands`]：16 个 Tauri IPC 命令（含 `M2-06a` 的 `pick_output_dir`）与冷启动清道夫
+//!   （`M1-03b` / `M2-01`～`M2-05` / `M2-06a`）。
 //!
 //! 尚未实现（留待各自原子任务）：`models`。
 //!
@@ -63,6 +64,9 @@ pub fn run() -> Result<(), tauri::Error> {
     init_tracing();
 
     tauri::Builder::default()
+        // 原生目录选择框插件（`M2-06a`）：提供 `DialogExt` 与 `pick_output_dir` 底座。
+        // 必须位于 `.setup` 之前完成插件初始化并托管 `Dialog` 状态。
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // 冷启动清道夫：无条件清空 app_cache_dir/jobs/ 下的历史残留。
             // 清理失败仅告警，绝不阻断启动。
@@ -127,6 +131,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::update_settings,
             commands::set_remote_api_key,
             commands::reveal_in_folder,
+            commands::pick_output_dir,
         ])
         .run(tauri::generate_context!())
 }

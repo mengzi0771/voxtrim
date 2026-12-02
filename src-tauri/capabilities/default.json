@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "VoxTrim 桌面主窗口的最小基线权限集合；业务命令权限随各模块任务按需追加。",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:default"]
 }
