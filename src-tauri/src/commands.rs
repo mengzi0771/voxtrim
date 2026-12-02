@@ -24,12 +24,19 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::config_store::{self, AppSettings, AppSettingsPatch};
 use crate::domain::{
-    CutDetectConfig, CutSegment, EnvironmentReport, MediaAsset, ModelStatus, TaskRequest,
+    AsrEngineKind, CutDetectConfig, CutSegment, EnvironmentReport, MediaAsset, ModelStatus,
+    SubtitleConfig, TaskRequest,
 };
 use crate::env_check::{self, BIN_FFMPEG};
 use crate::error::{AppError, ErrorCode};
 use crate::media_io;
 use crate::secrets;
+use crate::subtitle::{
+    adapter::{
+        KeyringApiKeyProvider, RemoteWhisperApiAdapter, ReqwestTransport, SherpaOnnxAsrAdapter,
+    },
+    AsrEngine, SubtitleJobDeps,
+};
 use crate::task_runner::{
     BoxJobFuture, CancelReport, JobExecutor, JobRequest, TaskContext, TaskRunner,
 };
@@ -290,7 +297,7 @@ pub async fn render_audition_clip(
     vad_cut::render_audition_clip_command(&app, &asset, start_ms, end_ms).await
 }
 
-/// 启动后台单活任务（`M2-02` 接入；`M2-03` 挂载单点气口切除）。
+/// 启动后台单活任务（`M2-02` 接入；`M2-03` 挂载单点气口切除，`M2-04` 挂载字幕提取）。
 ///
 /// 首个任务获得执行权，其余并发调用拿到结构化 `TASK_BUSY`。
 ///
@@ -299,7 +306,9 @@ pub async fn render_audition_clip(
 /// * 已有任务运行中或正在取消 → `TASK_BUSY`；
 /// * `job_id` 非法或作业目录创建失败 → `INTERNAL_IO_ERROR`；
 /// * 素材未登记 → `MEDIA_NOT_FOUND`；
-/// * 内置 ffmpeg 缺失 → `ENV_BINARY_MISSING`。
+/// * 无音轨 → `MEDIA_NO_AUDIO_STREAM`；
+/// * 内置 ffmpeg / 字体缺失 → `ENV_BINARY_MISSING`；
+/// * 本地 ASR 模型缺失 → `MODEL_MISSING`。
 #[tauri::command]
 pub async fn start_job(
     app: AppHandle,
@@ -309,7 +318,7 @@ pub async fn start_job(
 ) -> Result<String, AppError> {
     let cache_root = app_cache_dir(&app)?;
 
-    // 仅当请求携带气口切除时走真实执行器；其余组合由占位骨架如实报错。
+    // 三个分支互斥，且均只解析各自真正需要的依赖。
     let executor: Arc<dyn JobExecutor> = if request.cut.is_some() {
         let asset = vad_cut::require_asset(&registry, &request.asset_id)?;
         let ffmpeg = env_check::resolve_sidecar(&app, BIN_FFMPEG)?;
@@ -317,6 +326,13 @@ pub async fn start_job(
             request: request.clone(),
             asset,
             ffmpeg,
+        })
+    } else if request.subtitle.is_some() {
+        let (asset, deps) = build_subtitle_deps(&app, &cache_root, &request, &registry).await?;
+        Arc::new(SubtitleJobExecutor {
+            request: request.clone(),
+            asset,
+            deps,
         })
     } else {
         Arc::new(PipelineStageExecutor)
@@ -369,6 +385,238 @@ impl JobExecutor for CutJobExecutor {
         let ffmpeg = self.ffmpeg.clone();
         Box::pin(async move { vad_cut::run_cut_job(ctx, &request, &asset, &ffmpeg).await })
     }
+}
+
+// ---------------------------------------------------------------------------
+// 单点「字幕提取」执行器（M2-04）
+// ---------------------------------------------------------------------------
+
+/// 内置离线 ASR CLI 的逻辑名（与 `env_check` 的自检口径一致）。
+///
+/// `env_check` 中的同名常量为模块私有（本任务边界内不得修改该文件），
+/// 因此在 IPC 层按**同一字符串**解析，绝不另造查找规则。
+const BIN_ASR: &str = "sherpa-onnx-offline";
+
+/// 随包内置 OFL 中文字体的 Family Name（见 `resources/fonts/SOURCE.md`）。
+const BUNDLED_FONT_NAME: &str = "Noto Sans SC";
+
+/// 外部 Whisper 兼容 API 的默认端点（用户未配置 Base URL 时的兜底）。
+const DEFAULT_REMOTE_ENDPOINT: &str = "https://api.openai.com/v1/audio/transcriptions";
+
+/// 外部 Whisper 兼容 API 的默认模型名。
+const DEFAULT_REMOTE_MODEL: &str = "whisper-1";
+
+/// 真实执行「字幕提取」单点闭环的作业执行器。
+///
+/// 全部绝对路径（`ffmpeg` / 字体目录 / WAV / 模型目录）与引擎实例都在 IPC 层
+/// 解析完成（[`TaskContext`] 不携带 `AppHandle`），执行期不再触碰全局 `PATH`。
+struct SubtitleJobExecutor {
+    request: TaskRequest,
+    asset: MediaAsset,
+    deps: SubtitleJobDeps,
+}
+
+impl JobExecutor for SubtitleJobExecutor {
+    fn execute(&self, ctx: TaskContext) -> BoxJobFuture {
+        // 逐字段克隆，避免 future 借用 self 造成生命周期耦合
+        let request = self.request.clone();
+        let asset = self.asset.clone();
+        let deps = SubtitleJobDeps {
+            ffmpeg: self.deps.ffmpeg.clone(),
+            fonts_dir: self.deps.fonts_dir.clone(),
+            font_name: self.deps.font_name.clone(),
+            engine: Arc::clone(&self.deps.engine),
+            wav_path: self.deps.wav_path.clone(),
+        };
+        Box::pin(
+            async move { crate::subtitle::run_subtitle_job(ctx, &request, &asset, deps).await },
+        )
+    }
+}
+
+/// 依序解析「字幕提取」所需的全部依赖，并回传素材快照（避免重复查注册表）。
+///
+/// 顺序严格对齐任务书：`require_asset` → `ensure_audio_stream` →
+/// `extract_audio_16k`（复用缓存）→ `resolve_sidecar(BIN_FFMPEG)` →
+/// `resolve_resource(app, "fonts")` → 本地模型目录 / 远程 API 配置。
+///
+/// # Errors
+///
+/// 素材未登记 → `MEDIA_NOT_FOUND`；无音轨 → `MEDIA_NO_AUDIO_STREAM`；
+/// 内置 ffmpeg / 字体缺失 → `ENV_BINARY_MISSING`；模型目录缺失 → `MODEL_MISSING`；
+/// WAV 提取失败 → `ENCODE_FAILED`；配置读取或客户端初始化失败 → `INTERNAL_IO_ERROR`。
+async fn build_subtitle_deps(
+    app: &AppHandle,
+    cache_root: &Path,
+    request: &TaskRequest,
+    registry: &MediaRegistry,
+) -> Result<(MediaAsset, SubtitleJobDeps), AppError> {
+    let asset = vad_cut::require_asset(registry, &request.asset_id)?;
+    vad_cut::ensure_audio_stream(&asset)?;
+
+    let job_dir = media_io::asset_job_dir(cache_root, &asset.id)?;
+    let wav_path = media_io::extract_audio_16k(
+        app,
+        Path::new(&asset.source_path),
+        &job_dir,
+        true,
+        asset.duration_ms,
+        |_| {},
+    )
+    .await?;
+
+    let ffmpeg = env_check::resolve_sidecar(app, BIN_FFMPEG)?;
+
+    // 字体目录缺失时按「核心组件缺失」处理，绝不静默回退系统字体。
+    let fonts_dir = resolve_resource(app, "fonts")
+        .filter(|dir| dir.is_dir())
+        .ok_or_else(|| {
+            AppError::new(
+                ErrorCode::EnvBinaryMissing,
+                "未能定位随包内置字体目录 fonts/，无法烧录硬字幕",
+            )
+        })?;
+
+    // 作业级守卫：远程转码与本地 CLI 都需要受管的子进程树强杀能力。
+    let guard = Arc::new(crate::process_guard::TaskProcessGuard::new(
+        request.job_id.clone(),
+    ));
+
+    let config: &SubtitleConfig = request.subtitle.as_ref().ok_or_else(|| {
+        AppError::new(
+            ErrorCode::InternalIoError,
+            "该执行分支要求携带字幕配置（subtitle）",
+        )
+    })?;
+
+    let engine: Arc<dyn AsrEngine> = match config.engine {
+        AsrEngineKind::LocalSherpa => {
+            let model_id = resolve_subtitle_model_id(app, config)?;
+            let binary = env_check::resolve_sidecar(app, BIN_ASR)?;
+            let model_dir = resolve_asr_model_dir(app, &model_id)?;
+            Arc::new(SherpaOnnxAsrAdapter::new(
+                binary, model_dir, model_id, guard,
+            ))
+        }
+        AsrEngineKind::RemoteWhisper => {
+            let settings = config_store::load_settings(&app_config_dir(app)?)?;
+            let endpoint = remote_endpoint(&settings);
+            let model = remote_model(&settings);
+            let transport = ReqwestTransport::new()?;
+            Arc::new(RemoteWhisperApiAdapter::new(
+                endpoint,
+                model,
+                Arc::new(transport),
+                Arc::new(KeyringApiKeyProvider),
+                ffmpeg.clone(),
+                guard,
+                job_dir.clone(),
+            ))
+        }
+    };
+
+    Ok((
+        asset,
+        SubtitleJobDeps {
+            ffmpeg,
+            fonts_dir,
+            font_name: BUNDLED_FONT_NAME.to_string(),
+            engine,
+            wav_path,
+        },
+    ))
+}
+
+/// 解析本次任务使用的本地模型标识。
+///
+/// 优先级：请求显式指定 → 配置中的默认模型。
+fn resolve_subtitle_model_id(app: &AppHandle, config: &SubtitleConfig) -> Result<String, AppError> {
+    let explicit = config
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(model_id) = explicit {
+        return Ok(model_id.to_string());
+    }
+
+    let settings = config_store::load_settings(&app_config_dir(app)?)?;
+    let configured = settings.default_model_id.trim();
+    if configured.is_empty() {
+        return Err(AppError::new(
+            ErrorCode::ModelMissing,
+            "未指定语音识别模型，且设置中没有默认模型",
+        ));
+    }
+    Ok(configured.to_string())
+}
+
+/// 解析本地 ASR 模型目录的绝对路径。
+///
+/// 顺序与 `resolve_silero_model` 完全同源：
+/// `app_data_dir/models/<model_id>/`（生产安装位置，对齐 `docs/spec.md` 第 4.4 节）
+/// → 开发期仓库 `tmp/models/<model_id>/`（仅 debug 构建）。
+///
+/// # Errors
+///
+/// 两个候选均不存在时返回 [`ErrorCode::ModelMissing`]。
+fn resolve_asr_model_dir(app: &AppHandle, model_id: &str) -> Result<std::path::PathBuf, AppError> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::with_capacity(2);
+    if let Ok(data_dir) = app.path().app_data_dir() {
+        candidates.push(data_dir.join("models").join(model_id));
+    }
+    #[cfg(debug_assertions)]
+    if let Some(manifest_dir) = std::env::var_os("CARGO_MANIFEST_DIR") {
+        candidates.push(
+            std::path::PathBuf::from(manifest_dir)
+                .join("..")
+                .join("tmp")
+                .join("models")
+                .join(model_id),
+        );
+    }
+
+    candidates
+        .into_iter()
+        .find(|path| path.is_dir())
+        .ok_or_else(|| {
+            AppError::new(
+                ErrorCode::ModelMissing,
+                format!("未找到语音识别模型目录 models/{model_id}，请先在「模型与设置」中完成下载"),
+            )
+        })
+}
+
+/// 从配置推导外部 Whisper 兼容 API 的端点。
+///
+/// `remoteApiBaseUrl` 既接受完整端点（已含 `/audio/transcriptions`），
+/// 也接受 Base URL（如 `https://api.openai.com/v1`），后者自动补齐路径。
+fn remote_endpoint(settings: &AppSettings) -> String {
+    let base = settings
+        .remote_api_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let Some(base) = base else {
+        return DEFAULT_REMOTE_ENDPOINT.to_string();
+    };
+    let trimmed = base.trim_end_matches('/');
+    if trimmed.ends_with("/audio/transcriptions") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/audio/transcriptions")
+    }
+}
+
+/// 从配置推导远程模型名。
+fn remote_model(settings: &AppSettings) -> String {
+    settings
+        .remote_api_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(DEFAULT_REMOTE_MODEL)
+        .to_string()
 }
 
 // ---------------------------------------------------------------------------

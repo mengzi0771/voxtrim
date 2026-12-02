@@ -38,6 +38,21 @@ uuid = { version = "1", features = ["v4"] }
 # 注意：`tracing` 的实际发布线为 0.1.x，仅 `tracing-subscriber` 为 0.3.x。
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# 外部 Whisper 兼容 API 的 HTTPS 客户端（M2-04 远程兜底引擎）。
+# `default-features = false` 关闭 reqwest 的默认特性集，仅按需开启：
+# * `json` / `multipart`：verbose_json 结果解析与音频文件上传；
+# * `charset`：`Response::text()` 解码响应正文所需；
+# * `native-tls`：使用操作系统自带的 TLS 实现（Windows SChannel / macOS
+#   Security.framework）。**不选 `rustls`**：reqwest 0.13 的 `rustls` 特性会引入
+#   `aws-lc-sys`，后者需要本机 Perl + CMake 现场编译 C 代码，会破坏「开箱可构建」
+#   与「不修改系统工具链」的红线；系统 TLS 后端无需任何外部构建步骤，
+#   证书信任链也直接复用用户系统设置。
+reqwest = { version = "0.13", default-features = false, features = [
+    "json",
+    "multipart",
+    "charset",
+    "native-tls",
+] }
 
 # Win32 Job Object：取消时瞬时终止整棵 FFmpeg / 推理子进程树（M2-02）。
 # 仅 Windows 目标编译，macOS / 其他平台不引入该依赖。

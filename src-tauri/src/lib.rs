@@ -9,9 +9,10 @@
 //! * [`media_io`]：媒体探测、按需 VFR 规划、预览代理与 16kHz WAV 提取（`M2-01`）；
 //! * [`task_runner`]：单活状态机、受管进程树与进度节流（`M2-02`）；
 //! * [`vad_cut`]：Silero VAD 检测、分段合并/缓冲、试听切片与无爆音拼接（`M2-03`）；
-//! * [`commands`]：15 个 Tauri IPC 命令与冷启动清道夫（`M1-03b` / `M2-01`～`M2-03`）。
+//! * [`subtitle`]：`AsrEngine` 抽象、本地/远程适配器、SRT/TXT/ASS 生成与硬字幕烧录（`M2-04`）；
+//! * [`commands`]：15 个 Tauri IPC 命令与冷启动清道夫（`M1-03b` / `M2-01`～`M2-04`）。
 //!
-//! 尚未实现（留待各自原子任务）：`subtitle` / `compress` / `models`。
+//! 尚未实现（留待各自原子任务）：`compress` / `models`。
 //!
 //! 健壮性约束（AGENTS.md 第 6.1 节）：本文件及所有生产代码路径
 //! 严禁出现 `.unwrap()`、`.expect()`、`panic!()`、`todo!()`。
@@ -28,6 +29,7 @@ pub mod error;
 pub mod media_io;
 pub mod process_guard;
 pub mod secrets;
+pub mod subtitle;
 pub mod task_runner;
 pub mod vad_cut;
 
