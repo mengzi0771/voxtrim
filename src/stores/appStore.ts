@@ -246,8 +246,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   outputDir: null,
 
   setActiveWorkflow: (workflow) => {
-    // 切换工作流时复位交付闸门与任务视图，避免上一入口的终态串扰。
-    set({ activeWorkflow: workflow, deliverStep: false });
+    // 切换工作流时复位交付闸门与整个任务视图，避免上一入口的终态串扰
+    // （否则切到「口播一条龙」会因 jobPhase !== "idle" 直接掉进 Step 3 结果页）。
+    // 素材（`asset`）与气口分段跨入口保留，属用户已投入的上下文，不在此清理。
+    set({
+      activeWorkflow: workflow,
+      deliverStep: false,
+      jobId: null,
+      jobProgress: null,
+      jobResult: null,
+      jobError: null,
+      jobPhase: "idle",
+    });
   },
 
   loadEnvReport: async () => {
