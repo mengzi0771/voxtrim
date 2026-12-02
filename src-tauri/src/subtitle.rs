@@ -539,6 +539,16 @@ pub fn escape_fontsdir_filter_arg(path: &str) -> String {
     escape_graph_value(&escape_filter_value(path))
 }
 
+/// 生成 `ass=filename=...:fontsdir=...` 滤镜**值**（含双层转义）。
+#[must_use]
+pub fn ass_filter(ass_path: &Path, fonts_dir: &Path) -> String {
+    format!(
+        "ass=filename={}:fontsdir={}",
+        escape_fontsdir_filter_arg(&path_text(ass_path)),
+        escape_fontsdir_filter_arg(&path_text(fonts_dir))
+    )
+}
+
 /// 构建「单次转码 + ASS 硬字幕烧录」的 `ffmpeg` 参数。
 ///
 /// 视频由调用方注入编码器（硬件优先，失败后由调用方换下一个候选），
@@ -552,11 +562,7 @@ pub fn build_burn_in_args(
     output: &Path,
     encoder: &str,
 ) -> Vec<String> {
-    let filter = format!(
-        "ass=filename={}:fontsdir={}",
-        escape_fontsdir_filter_arg(&path_text(ass_path)),
-        escape_fontsdir_filter_arg(&path_text(fonts_dir))
-    );
+    let filter = ass_filter(ass_path, fonts_dir);
 
     vec![
         "-hide_banner".to_string(),

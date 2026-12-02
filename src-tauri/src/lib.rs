@@ -8,6 +8,7 @@
 //! * [`env_check`]：Sidecar 查找与 LGPL 合规自检（`M1-03b`）；
 //! * [`ffmpeg_runner`]：受管 FFmpeg 子进程唯一执行出口（`M3-01a`）；
 //! * [`media_io`]：媒体探测、按需 VFR 规划、预览代理与 16kHz WAV 提取（`M2-01`）；
+//! * [`pipeline`]：「口播一条龙」联合渲染参数装配（`M3-01b-1`）；
 //! * [`task_runner`]：单活状态机、受管进程树与进度节流（`M2-02`）；
 //! * [`vad_cut`]：Silero VAD 检测、分段合并/缓冲、试听切片与无爆音拼接（`M2-03`）；
 //! * [`subtitle`]：`AsrEngine` 抽象、本地/远程适配器、SRT/TXT/ASS 生成与硬字幕烧录（`M2-04`）；
@@ -32,6 +33,7 @@ pub mod env_check;
 pub mod ffmpeg_runner;
 pub mod error;
 pub mod media_io;
+pub mod pipeline;
 pub mod process_guard;
 pub mod secrets;
 pub mod subtitle;
