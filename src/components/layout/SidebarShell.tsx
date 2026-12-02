@@ -147,6 +147,8 @@ function NavButton({
  * 右侧工作区的 3 步线性骨架占位。
  *
  * 仅作结构示意，不含真实交互；`M2`/`M3` 将以真实组件替换。
+ *
+ * `M2-06c` 起仅服务 `oneStop` 占位，三个单点入口已由真实三步流替代；`M3-01` 接入后移除。
  */
 function WorkflowSkeleton({ entry }: { entry: NavEntry }) {
   const Icon = entry.icon;
@@ -307,6 +309,7 @@ export function SidebarShell({
         )}
         {activeWorkflow !== null &&
           activeWorkflow !== SETTINGS_ENTRY.id &&
+          activeWorkflow === "oneStop" &&
           activeEntry !== null && <WorkflowSkeleton entry={activeEntry} />}
       </main>
     </div>

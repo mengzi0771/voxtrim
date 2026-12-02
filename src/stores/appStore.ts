@@ -144,6 +144,8 @@ interface AppState {
   cutSegments: CutSegment[];
   /** 气口检测进行中。 */
   cutDetecting: boolean;
+  /** 气口检测失败的用户可读文案；成功后清空。 */
+  cutDetectError: string | null;
 
   /* ------------------------------- 任务切片 ------------------------------- */
   /** 当前运行中任务的 `jobId`。 */
@@ -220,6 +222,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   assetError: null,
   cutSegments: [],
   cutDetecting: false,
+  cutDetectError: null,
 
   jobId: null,
   jobProgress: null,
@@ -298,6 +301,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         assetLoading: false,
         assetError: null,
         cutSegments: [],
+        cutDetectError: null,
         jobResult: null,
         jobError: null,
         jobProgress: null,
@@ -313,7 +317,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   clearAsset: async () => {
     const current = get().asset;
     if (current === null) {
-      set({ asset: null, cutSegments: [], jobPhase: "idle", deliverStep: false });
+      set({
+        asset: null,
+        cutSegments: [],
+        cutDetectError: null,
+        jobPhase: "idle",
+        deliverStep: false,
+      });
       return;
     }
     try {
@@ -321,6 +331,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         asset: null,
         cutSegments: [],
+        cutDetectError: null,
         jobPhase: "idle",
         deliverStep: false,
       });
@@ -334,13 +345,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (asset === null) {
       return;
     }
-    set({ cutDetecting: true });
+    set({ cutDetecting: true, cutDetectError: null });
     try {
       const segments = await detectVadSegments(asset.id, config);
-      set({ cutSegments: segments, cutDetecting: false });
+      set({ cutSegments: segments, cutDetecting: false, cutDetectError: null });
     } catch (error) {
       console.warn("气口检测失败", error);
-      set({ cutDetecting: false });
+      set({ cutDetecting: false, cutDetectError: toErrorMessage(error) });
     }
   },
 

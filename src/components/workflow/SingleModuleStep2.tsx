@@ -89,6 +89,7 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
   const settings = useAppStore((state) => state.settings);
   const cutSegments = useAppStore((state) => state.cutSegments);
   const cutDetecting = useAppStore((state) => state.cutDetecting);
+  const cutDetectError = useAppStore((state) => state.cutDetectError);
   const detectCutSegments = useAppStore((state) => state.detectCutSegments);
   const toggleSegmentKeep = useAppStore((state) => state.toggleSegmentKeep);
   const restoreAllSegments = useAppStore((state) => state.restoreAllSegments);
@@ -225,6 +226,21 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
             <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
               <Loader2 aria-hidden="true" className="size-4 animate-spin" />
               正在识别气口…
+            </div>
+          ) : cutDetectError !== null ? (
+            // 错误提示为纯实底，无 backdrop-filter
+            <div className="flex flex-col gap-3 rounded-lg border border-red-500/40 bg-background p-4">
+              <p className="text-sm text-red-600 dark:text-red-400">
+                {cutDetectError}
+              </p>
+              <button
+                type="button"
+                onClick={() => handleConservatismChange(conservatism)}
+                className="inline-flex w-fit items-center gap-1.5 rounded-md border border-red-500/40 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20"
+              >
+                <RotateCcw aria-hidden="true" className="size-3.5" />
+                重试
+              </button>
             </div>
           ) : cutSegments.length === 0 ? (
             <p className="py-6 text-sm text-muted-foreground">
