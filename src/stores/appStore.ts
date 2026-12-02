@@ -166,6 +166,10 @@ interface AppState {
   subtitleConfig: SubtitleConfig;
   /** 「视频瘦身」当前预设（供 Step 3 组装 `TaskRequest`）。 */
   compressPreset: CompressPreset;
+  /** 「口播一条龙」是否生成字幕（默认开启）。 */
+  oneStopSubtitleEnabled: boolean;
+  /** 「口播一条龙」是否做视频瘦身（默认开启）。 */
+  oneStopCompressEnabled: boolean;
 
   /** 导出目录（初始由 `settings.defaultOutputDir` 派生，可被用户覆盖）。 */
   outputDir: string | null;
@@ -203,6 +207,10 @@ interface AppState {
   setSubtitleConfig: (patch: Partial<SubtitleConfig>) => void;
   /** 更新「视频瘦身」预设。 */
   setCompressPreset: (preset: CompressPreset) => void;
+  /** 切换一条龙的字幕开关。 */
+  setOneStopSubtitleEnabled: (enabled: boolean) => void;
+  /** 切换一条龙的瘦身开关。 */
+  setOneStopCompressEnabled: (enabled: boolean) => void;
   /** 覆盖导出目录。 */
   setOutputDir: (dir: string) => void;
 }
@@ -233,6 +241,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   deliverStep: false,
   subtitleConfig: { ...DEFAULT_SUBTITLE_CONFIG },
   compressPreset: "original",
+  oneStopSubtitleEnabled: true,
+  oneStopCompressEnabled: true,
   outputDir: null,
 
   setActiveWorkflow: (workflow) => {
@@ -428,6 +438,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setCompressPreset: (preset) => {
     set({ compressPreset: preset });
+  },
+
+  setOneStopSubtitleEnabled: (enabled) => {
+    set({ oneStopSubtitleEnabled: enabled });
+  },
+
+  setOneStopCompressEnabled: (enabled) => {
+    set({ oneStopCompressEnabled: enabled });
   },
 
   setOutputDir: (dir) => {

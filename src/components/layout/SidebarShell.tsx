@@ -11,12 +11,10 @@
  *
  * # 边界
  *
- * 本组件仅提供导航与 3 步线性骨架占位，**不含任何业务逻辑**；
- * 真实工作流组件由 `M2`/`M3` 替换。
+ * 本组件仅提供导航与设置占位，业务面板由 `App.tsx` 注入 `children`。
  */
 
 import type { ReactNode } from "react";
-import { useMemo } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
   Captions,
@@ -72,13 +70,6 @@ const SETTINGS_ENTRY: NavEntry = {
   description: "模型下载 · 主题 · 凭据",
   icon: Settings,
 };
-
-/** 3 步线性流的固定骨架文案（spec 第 8.2 节）。 */
-const STEP_SKELETON: readonly { step: string; title: string; hint: string }[] = [
-  { step: "Step 1", title: "拖拽入场", hint: "文件拖放 / 选择，自动探测与预览准备" },
-  { step: "Step 2", title: "卡片确认", hint: "片段试听微调、字幕与压缩参数确认" },
-  { step: "Step 3", title: "一键交付", hint: "导出目录选择、进度展示与结果卡片" },
-];
 
 interface SidebarShellProps {
   /** 当前激活的工作流；`null` 表示尚未选择。 */
@@ -144,51 +135,6 @@ function NavButton({
 }
 
 /**
- * 右侧工作区的 3 步线性骨架占位。
- *
- * 仅作结构示意，不含真实交互；`M2`/`M3` 将以真实组件替换。
- *
- * `M2-06c` 起仅服务 `oneStop` 占位，三个单点入口已由真实三步流替代；`M3-01` 接入后移除。
- */
-function WorkflowSkeleton({ entry }: { entry: NavEntry }) {
-  const Icon = entry.icon;
-
-  return (
-    <section className="flex h-full flex-col gap-6 p-8">
-      <header className="flex flex-col gap-1">
-        <div className="flex items-center gap-2 text-primary">
-          <Icon aria-hidden="true" className="size-5" />
-          <h1 className="text-xl font-semibold tracking-tight text-foreground">
-            {entry.label}
-          </h1>
-        </div>
-        <p className="text-sm text-muted-foreground">{entry.description}</p>
-      </header>
-
-      <ol className="grid gap-3 md:grid-cols-3">
-        {STEP_SKELETON.map((item) => (
-          <li
-            key={item.step}
-            // 核心内容区：纯实底，无 backdrop-filter、无半透明背景
-            className="flex flex-col gap-2 rounded-xl border border-border bg-card p-5"
-          >
-            <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              {item.step}
-            </span>
-            <span className="text-base font-semibold text-card-foreground">
-              {item.title}
-            </span>
-            <span className="text-xs leading-5 text-muted-foreground">
-              {item.hint}
-            </span>
-          </li>
-        ))}
-      </ol>
-    </section>
-  );
-}
-
-/**
  * 「模型与设置」占位面板。
  *
  * 设置不是 3 步线性流，故单独渲染一个纯实底占位，
@@ -233,16 +179,6 @@ export function SidebarShell({
   reduceTransparency,
   children,
 }: SidebarShellProps) {
-  const activeEntry = useMemo<NavEntry | null>(() => {
-    if (activeWorkflow === null) {
-      return null;
-    }
-    if (activeWorkflow === SETTINGS_ENTRY.id) {
-      return SETTINGS_ENTRY;
-    }
-    return WORKFLOW_ENTRIES.find((entry) => entry.id === activeWorkflow) ?? null;
-  }, [activeWorkflow]);
-
   return (
     <div className="flex h-full w-full overflow-hidden bg-background text-foreground">
       {/*
@@ -307,10 +243,6 @@ export function SidebarShell({
         {activeWorkflow === SETTINGS_ENTRY.id && (
           <SettingsPlaceholder entry={SETTINGS_ENTRY} />
         )}
-        {activeWorkflow !== null &&
-          activeWorkflow !== SETTINGS_ENTRY.id &&
-          activeWorkflow === "oneStop" &&
-          activeEntry !== null && <WorkflowSkeleton entry={activeEntry} />}
       </main>
     </div>
   );

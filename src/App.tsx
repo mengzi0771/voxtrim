@@ -7,10 +7,11 @@
  * - 当 `envReport.gplViolation === true` 时展示全宽红色合规警告横幅；
  * - 监听 `prefers-color-scheme`，按「设置主题 ∪ 系统偏好」同步 `<html>` 的 `dark` 类；
  * - `M2-06b`：为 `cut` / `subtitle` / `compress` 三个单点入口按 `jobPhase` 渲染
- *   Step 1/2/3，并统一订阅四个任务事件派发到 store。
+ *   Step 1/2/3，并统一订阅四个任务事件派发到 store；
+ * - `M3-02b`：为 `oneStop` 入口接入同构三步流（`OneStopStep2` + `DeliveryStep`）。
  *
- * 说明：真实工作流组件通过 `children` 注入，`oneStop` / `settings` 仍由
- * `SidebarShell` 内部骨架占位承载（本任务不改动该文件）。
+ * 说明：真实工作流组件通过 `children` 注入，`settings` 仍由
+ * `SidebarShell` 内部占位面板承载。
  */
 
 import { useEffect } from "react";
@@ -19,6 +20,7 @@ import { TriangleAlert } from "lucide-react";
 
 import { SidebarShell } from "@/components/layout/SidebarShell";
 import { DropZoneStep } from "@/components/workflow/DropZoneStep";
+import { OneStopStep2 } from "@/components/workflow/OneStopStep2";
 import { SingleModuleStep2 } from "@/components/workflow/SingleModuleStep2";
 import { DeliveryStep } from "@/components/workflow/DeliveryStep";
 import {
@@ -210,10 +212,14 @@ function App() {
   }, [theme]);
 
   const activeSingle = isSingleWorkflow(activeWorkflow) ? activeWorkflow : null;
+  const activeOneStop = activeWorkflow === "oneStop";
 
-  /** 组装当前单点工作流的 `TaskRequest`（在 Step 3 交付时调用）。 */
+  /** 可组装 `TaskRequest` 的工作流集合（单点 3 个 + 一条龙）。 */
+  type BuildableWorkflow = "cut" | "subtitle" | "compress" | "oneStop";
+
+  /** 组装当前工作流的 `TaskRequest`（在 Step 3 交付时调用）。 */
   const buildRequest =
-    (workflow: "cut" | "subtitle" | "compress", assetId: string) =>
+    (workflow: BuildableWorkflow, assetId: string) =>
     (outputDir: string, outputBaseName: string): TaskRequest => {
       const base = {
         jobId: generateJobId(),
@@ -224,6 +230,18 @@ function App() {
         subtitle: null,
         compress: null,
       };
+      if (workflow === "oneStop") {
+        // 必须用 getState() 读取，避免闭包读到旧的开关/草稿值
+        const state = useAppStore.getState();
+        return {
+          ...base,
+          cut: { segments: state.cutSegments },
+          subtitle: state.oneStopSubtitleEnabled ? state.subtitleConfig : null,
+          compress: state.oneStopCompressEnabled
+            ? { preset: state.compressPreset }
+            : null,
+        };
+      }
       if (workflow === "cut") {
         return { ...base, cut: { segments: cutSegments } };
       }
@@ -264,6 +282,30 @@ function App() {
     return <SingleModuleStep2 workflow={activeSingle} />;
   };
 
+  /** 渲染「口播一条龙」三步流主体。 */
+  const renderOneStopWorkflow = (): ReactNode => {
+    const showStep3 = jobPhase !== "idle" || jobResult !== null || deliverStep;
+
+    if (showStep3) {
+      if (asset === null) {
+        return null;
+      }
+      return (
+        <DeliveryStep
+          workflow="oneStop"
+          buildRequest={buildRequest("oneStop", asset.id)}
+        />
+      );
+    }
+
+    if (asset === null) {
+      // 一条龙强制视频：后端 build_pipeline_plan 对无视频轨素材返回 MEDIA_UNSUPPORTED
+      return <DropZoneStep accept="video" />;
+    }
+
+    return <OneStopStep2 />;
+  };
+
   return (
     <SidebarShell
       activeWorkflow={activeWorkflow}
@@ -272,6 +314,9 @@ function App() {
     >
       {/* 单点三步流（children 顶部，先于合规横幅） */}
       {activeSingle !== null && renderSingleWorkflow()}
+
+      {/* 一条龙三步流 */}
+      {activeOneStop && renderOneStopWorkflow()}
 
       {/* 合规警告横幅：全宽、红底，仅在检测到 GPL 违规时出现 */}
       {envReport?.gplViolation === true && (

@@ -22,7 +22,7 @@ import { useAppStore } from "@/stores/appStore";
 import { cn } from "@/lib/utils";
 import type { JobStage, TaskRequest } from "@/types/ipc";
 
-type DeliveryWorkflow = "cut" | "subtitle" | "compress";
+type DeliveryWorkflow = "cut" | "subtitle" | "compress" | "oneStop";
 
 interface DeliveryStepProps {
   workflow: DeliveryWorkflow;
@@ -33,6 +33,7 @@ const WORKFLOW_TITLE: Record<DeliveryWorkflow, string> = {
   cut: "气口切除",
   subtitle: "字幕提取",
   compress: "视频瘦身",
+  oneStop: "口播一条龙",
 };
 
 const STAGE_LABEL: Record<JobStage, string> = {
@@ -68,6 +69,16 @@ function formatEta(seconds: number | null): string {
     return "计算中";
   }
   return formatDurationMs(seconds * 1000);
+}
+
+/** 毫秒 → `mm:ss.d`（字幕时间轴用）。 */
+function formatCueTime(ms: number): string {
+  const totalSeconds = Math.floor(ms / 1000);
+  const tenths = Math.floor(ms / 100) % 10;
+  const seconds = totalSeconds % 60;
+  const minutes = Math.floor(totalSeconds / 60);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${pad(minutes)}:${pad(seconds)}.${tenths}`;
 }
 
 /**
@@ -353,6 +364,26 @@ export function DeliveryStep({ workflow, buildRequest }: DeliveryStepProps) {
                 </li>
               ))}
           </ul>
+          {jobResult.subtitleCues.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-background p-3">
+              <p className="text-xs font-medium text-foreground">
+                字幕共 {jobResult.subtitleCues.length} 条
+              </p>
+              <ul className="flex flex-col gap-1">
+                {jobResult.subtitleCues.slice(0, 5).map((cue) => (
+                  <li key={cue.index} className="flex gap-2 text-xs text-muted-foreground">
+                    <span className="w-24 shrink-0 font-mono">
+                      {formatCueTime(cue.startMs)}–{formatCueTime(cue.endMs)}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-foreground">{cue.text}</span>
+                  </li>
+                ))}
+              </ul>
+              {jobResult.subtitleCues.length > 5 && (
+                <p className="text-xs text-muted-foreground">仅预览前 5 条，完整内容见导出的字幕文件</p>
+              )}
+            </div>
+          )}
           <div className="flex justify-end">
             <button
               type="button"
