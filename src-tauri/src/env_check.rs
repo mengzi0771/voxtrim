@@ -43,14 +43,15 @@ const BIN_VAD: &str = "sherpa-onnx-vad";
 /// `sherpa-onnx` 离线 ASR CLI 逻辑名。
 const BIN_ASR: &str = "sherpa-onnx-offline";
 
-/// 判定 GPL 传染的关键字（大小写不敏感匹配）。
-const GPL_MARKERS: [&str; 6] = [
-    "--enable-gpl",
-    "--enable-nonfree",
-    "libx264",
-    "libx265",
-    "libfdk_aac",
-    "vidstab",
+/// GPL 传染性全局开关（精确 token，大小写不敏感）。
+const GPL_FLAG_TOKENS: [&str; 2] = ["--enable-gpl", "--enable-nonfree"];
+
+/// GPL 传染性组件开关（须带 `--enable-` 前缀精确匹配，`--disable-*` 不命中）。
+const GPL_COMPONENT_FLAGS: [&str; 4] = [
+    "--enable-libx264",
+    "--enable-libx265",
+    "--enable-libfdk_aac",
+    "--enable-libvidstab",
 ];
 
 // ---------------------------------------------------------------------------
@@ -59,13 +60,41 @@ const GPL_MARKERS: [&str; 6] = [
 
 /// 判定 `ffmpeg -version` 输出是否含 GPL 传染组件。
 ///
-/// 大小写不敏感，命中 [`GPL_MARKERS`] 中任意一项即视为违规。
+/// 按 `configuration:` 行的空白分词做**精确** token 匹配（大小写不敏感，
+/// 先去除 token 首尾的单/双引号）：仅当 token 精确等于 `--enable-gpl`、
+/// `--enable-nonfree` 或 `--enable-lib{x264,x265,fdk_aac,vidstab}` 之一时判违规。
+/// 因此 `--disable-libx264`、`--enable-libx264dec`、`--prefix=/opt/vidstab`
+/// 等含子串的 token 一律不命中。
+///
+/// 防守兜底：若输出中**不存在** `configuration:` 行，则对全文所有 token 应用
+/// 同一精确规则（宁可多报不可漏报，防止 ffmpeg 输出格式变化后 GPL 构建静默放行）。
 #[must_use]
 fn has_gpl_violation(ffmpeg_version_output: &str) -> bool {
-    let lower = ffmpeg_version_output.to_ascii_lowercase();
-    GPL_MARKERS
-        .iter()
-        .any(|marker| lower.contains(&marker.to_ascii_lowercase()))
+    /// 在给定文本的空白分词上应用精确匹配规则。
+    fn text_has_gpl_token(text: &str) -> bool {
+        text.split_whitespace().any(|token| {
+            let token = token
+                .trim_matches(|c| c == '"' || c == '\'')
+                .to_ascii_lowercase();
+            GPL_FLAG_TOKENS.contains(&token.as_str())
+                || GPL_COMPONENT_FLAGS.contains(&token.as_str())
+        })
+    }
+
+    let configuration_line = ffmpeg_version_output.lines().find_map(|line| {
+        let trimmed = line.trim_start();
+        if trimmed.to_ascii_lowercase().starts_with("configuration:") {
+            // "configuration:" 为纯 ASCII，按字节长度截取不受大小写影响。
+            Some(&trimmed["configuration:".len()..])
+        } else {
+            None
+        }
+    });
+
+    match configuration_line {
+        Some(rest) => text_has_gpl_token(rest),
+        None => text_has_gpl_token(ffmpeg_version_output),
+    }
 }
 
 /// 判定 `ffmpeg -filters` 输出是否包含 `ass` 滤镜（即内置 `libass`）。
@@ -514,7 +543,7 @@ libswscale      8.  1.100 /  8.  1.100
 
     #[test]
     fn each_gpl_component_is_detected() {
-        for component in ["libx264", "libx265", "libfdk_aac", "vidstab"] {
+        for component in ["libx264", "libx265", "libfdk_aac", "libvidstab"] {
             let output = format!("configuration: --enable-libass --enable-{component}");
             assert!(
                 has_gpl_violation(&output),
@@ -527,7 +556,69 @@ libswscale      8.  1.100 /  8.  1.100
     fn gpl_detection_is_case_insensitive() {
         assert!(has_gpl_violation("configuration: --ENABLE-GPL"));
         assert!(has_gpl_violation("configuration: --enable-LIBX264"));
-        assert!(has_gpl_violation("VIDSTAB"));
+        assert!(has_gpl_violation("configuration: --ENABLE-LIBVIDSTAB"));
+    }
+
+    #[test]
+    fn disable_flags_do_not_trigger_violation() {
+        let output = "configuration: --enable-libass --disable-libx264 --disable-libx265 \
+--disable-libvidstab --disable-libfdk_aac --disable-nonfree";
+        assert!(
+            !has_gpl_violation(output),
+            "所有 --disable-* 参数均不得判定为 GPL 违规"
+        );
+    }
+
+    #[test]
+    fn substring_inside_other_tokens_is_ignored() {
+        let output = "configuration: --enable-libx264dec --prefix=/opt/vidstab";
+        assert!(
+            !has_gpl_violation(output),
+            "非精确 token 的 libx264/vidstab 子串不得命中"
+        );
+    }
+
+    #[test]
+    fn missing_configuration_line_falls_back_to_full_text_scan() {
+        assert!(
+            has_gpl_violation("--enable-gpl"),
+            "无 configuration 行时全文扫描应命中 --enable-gpl"
+        );
+        assert!(
+            !has_gpl_violation("libx264 --disable-libx265"),
+            "无 configuration 行且无 enable token 时不得命中"
+        );
+    }
+
+    #[test]
+    fn real_lgpl_sidecar_configuration_is_not_flagged() {
+        let Some(triple) = target_triple() else {
+            return;
+        };
+        let Some(path) = dev_binary_path(BIN_FFMPEG, triple) else {
+            return;
+        };
+        if !path.is_file() {
+            // 无内置 sidecar 时跳过，避免在其他平台/精简环境误报失败。
+            return;
+        }
+        let Ok(output) = std::process::Command::new(&path)
+            .args(["-hide_banner", "-version"])
+            .output()
+        else {
+            return;
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let Some(configuration_line) = stdout
+            .lines()
+            .find(|line| line.trim_start().to_ascii_lowercase().starts_with("configuration:"))
+        else {
+            return;
+        };
+        assert!(
+            !has_gpl_violation(configuration_line),
+            "本机合规 LGPL sidecar 的 configuration 不得判定为 GPL 违规"
+        );
     }
 
     #[test]
