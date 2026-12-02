@@ -1,24 +1,37 @@
 /**
- * VoxTrim 应用根组件（`M1-04` UI 壳子）。
+ * VoxTrim 应用根组件（`M1-04` UI 壳子 + `M2-06b` 单点三步流）。
  *
  * 职责边界：
  * - 渲染 4+1 侧边导航壳子（[`SidebarShell`](@/components/layout/SidebarShell)）；
  * - 启动时并行触发环境自检与设置加载；
  * - 当 `envReport.gplViolation === true` 时展示全宽红色合规警告横幅；
- * - 监听 `prefers-color-scheme`，按「设置主题 ∪ 系统偏好」同步 `<html>` 的 `dark` 类。
+ * - 监听 `prefers-color-scheme`，按「设置主题 ∪ 系统偏好」同步 `<html>` 的 `dark` 类；
+ * - `M2-06b`：为 `cut` / `subtitle` / `compress` 三个单点入口按 `jobPhase` 渲染
+ *   Step 1/2/3，并统一订阅四个任务事件派发到 store。
  *
- * **严禁**在此引入任何业务逻辑（媒体探测、任务调度、模型下载等）。
+ * 说明：真实工作流组件通过 `children` 注入，`oneStop` / `settings` 仍由
+ * `SidebarShell` 内部骨架占位承载（本任务不改动该文件）。
  */
 
 import { useEffect } from "react";
+import type { ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
 
 import { SidebarShell } from "@/components/layout/SidebarShell";
+import { DropZoneStep } from "@/components/workflow/DropZoneStep";
+import { SingleModuleStep2 } from "@/components/workflow/SingleModuleStep2";
+import { DeliveryStep } from "@/components/workflow/DeliveryStep";
+import {
+  onJobCancelled,
+  onJobFailed,
+  onJobFinished,
+  onJobProgress,
+} from "@/lib/tauri";
 import {
   subscribeReduceTransparencyPreference,
   useAppStore,
 } from "@/stores/appStore";
-import type { ThemeMode } from "@/types/ipc";
+import type { TaskRequest, ThemeMode, WorkflowId } from "@/types/ipc";
 
 /** `ENV_GPL_VIOLATION` 对应的中文说明（对齐 spec 第 6.1 节 `user_message` 模板）。 */
 const GPL_VIOLATION_MESSAGE =
@@ -58,6 +71,33 @@ function applyDarkClass(isDark: boolean): void {
   document.documentElement.classList.toggle("dark", isDark);
 }
 
+/**
+ * 生成任务 `jobId`。
+ *
+ * 后端 `validate_job_component` 仅接受 `[A-Za-z0-9_-]` 且 ≤128 字节，
+ * `crypto.randomUUID()` 的连字符完全合法；缺省环境回退到 36 进制随机串。
+ */
+function generateJobId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isSingleWorkflow(
+  workflow: WorkflowId | null,
+): workflow is "cut" | "subtitle" | "compress" {
+  if (workflow === null) {
+    return false;
+  }
+  return (
+    workflow === "cut" || workflow === "subtitle" || workflow === "compress"
+  );
+}
+
 function App() {
   const activeWorkflow = useAppStore((state) => state.activeWorkflow);
   const setActiveWorkflow = useAppStore((state) => state.setActiveWorkflow);
@@ -69,6 +109,14 @@ function App() {
   const settingsError = useAppStore((state) => state.settingsError);
   const reduceTransparency = useAppStore((state) => state.reduceTransparency);
 
+  const asset = useAppStore((state) => state.asset);
+  const jobPhase = useAppStore((state) => state.jobPhase);
+  const jobResult = useAppStore((state) => state.jobResult);
+  const deliverStep = useAppStore((state) => state.deliverStep);
+  const cutSegments = useAppStore((state) => state.cutSegments);
+  const subtitleConfig = useAppStore((state) => state.subtitleConfig);
+  const compressPreset = useAppStore((state) => state.compressPreset);
+
   // 启动自检与服务加载（并行）
   useEffect(() => {
     void loadEnvReport();
@@ -78,6 +126,52 @@ function App() {
   // 系统「减弱透明」偏好变化监听
   useEffect(() => {
     return subscribeReduceTransparencyPreference();
+  }, []);
+
+  // 任务事件统一订阅 → 派发到 store（含 jobId 匹配防串扰）
+  useEffect(() => {
+    let disposed = false;
+    const cleanups: Array<() => void> = [];
+
+    const setup = async (): Promise<void> => {
+      try {
+        const unlisteners = await Promise.all([
+          onJobProgress((progress) => {
+            const currentId = useAppStore.getState().jobId;
+            if (currentId !== null && progress.jobId === currentId) {
+              useAppStore.setState({ jobProgress: progress });
+            }
+          }),
+          onJobFinished((result) => {
+            useAppStore.setState({ jobResult: result, jobPhase: "success" });
+          }),
+          onJobFailed((failed) => {
+            useAppStore.setState({
+              jobError: failed.error,
+              jobPhase: "failed",
+            });
+          }),
+          onJobCancelled(() => {
+            useAppStore.setState({ jobPhase: "cancelled" });
+          }),
+        ]);
+
+        if (disposed) {
+          unlisteners.forEach((unlisten) => unlisten());
+        } else {
+          cleanups.push(...unlisteners);
+        }
+      } catch (error) {
+        console.warn("任务事件订阅失败", error);
+      }
+    };
+
+    void setup();
+
+    return () => {
+      disposed = true;
+      cleanups.forEach((unlisten) => unlisten());
+    };
   }, []);
 
   // 主题同步：设置主题 ∪ 系统 prefers-color-scheme
@@ -103,12 +197,70 @@ function App() {
     };
   }, [theme]);
 
+  const activeSingle = isSingleWorkflow(activeWorkflow) ? activeWorkflow : null;
+
+  /** 组装当前单点工作流的 `TaskRequest`（在 Step 3 交付时调用）。 */
+  const buildRequest =
+    (workflow: "cut" | "subtitle" | "compress", assetId: string) =>
+    (outputDir: string, outputBaseName: string): TaskRequest => {
+      const base = {
+        jobId: generateJobId(),
+        assetId,
+        outputDir,
+        outputBaseName,
+        cut: null,
+        subtitle: null,
+        compress: null,
+      };
+      if (workflow === "cut") {
+        return { ...base, cut: { segments: cutSegments } };
+      }
+      if (workflow === "subtitle") {
+        return { ...base, subtitle: subtitleConfig };
+      }
+      return { ...base, compress: { preset: compressPreset } };
+    };
+
+  /** 渲染单点三步流主体。 */
+  const renderSingleWorkflow = (): ReactNode => {
+    if (activeSingle === null) {
+      return null;
+    }
+
+    const showStep3 = jobPhase !== "idle" || jobResult !== null || deliverStep;
+
+    if (showStep3) {
+      if (asset === null) {
+        return null;
+      }
+      return (
+        <DeliveryStep
+          workflow={activeSingle}
+          buildRequest={buildRequest(activeSingle, asset.id)}
+        />
+      );
+    }
+
+    if (asset === null) {
+      return (
+        <DropZoneStep
+          accept={activeSingle === "subtitle" ? "both" : "video"}
+        />
+      );
+    }
+
+    return <SingleModuleStep2 workflow={activeSingle} />;
+  };
+
   return (
     <SidebarShell
       activeWorkflow={activeWorkflow}
       onSelectWorkflow={setActiveWorkflow}
       reduceTransparency={reduceTransparency}
     >
+      {/* 单点三步流（children 顶部，先于合规横幅） */}
+      {activeSingle !== null && renderSingleWorkflow()}
+
       {/* 合规警告横幅：全宽、红底，仅在检测到 GPL 违规时出现 */}
       {envReport?.gplViolation === true && (
         <div

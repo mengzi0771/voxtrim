@@ -1,7 +1,7 @@
 /**
  * 强类型 Tauri IPC 调用封装。
  *
- * 所有 15 个命令与 `src-tauri/src/commands.rs` 中的函数一一对应
+ * 所有 16 个命令与 `src-tauri/src/commands.rs` 中的函数一一对应
  * （Rust `snake_case` 函数名 → TS `camelCase` 函数名）。
  *
  * 铁律（AGENTS.md 第 6.2 节 / spec 第 3 节）：
@@ -10,7 +10,7 @@
  * - 参数对象键名必须与 Rust 命令入参名严格一致（Tauri 按参数名反序列化）。
  */
 
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
@@ -30,8 +30,20 @@ import type {
 } from "@/types/ipc";
 
 /* -------------------------------------------------------------------------- */
-/* Commands（spec.md 第 3.1 节全部 15 个）                                     */
+/* Commands（spec.md 第 3.1 节全部 16 个）                                     */
 /* -------------------------------------------------------------------------- */
+
+/**
+ * 将本地绝对路径转换为 `asset:` 协议 URL，供 `<video>` / `<audio>` 直接播放。
+ *
+ * `M2-06a` 已在 `probe_media` 时把素材与预览代理的父目录动态放行到 asset scope，
+ * 因此 `previewPath` 与试听切片路径均可被 WebView 加载。
+ */
+export const toMediaSrc = (path: string): string => convertFileSrc(path);
+
+/** 打开系统原生目录选择框，用户取消时返回 `null`。 */
+export const pickOutputDir = (): Promise<string | null> =>
+  invoke<string | null>("pick_output_dir");
 
 /** 校验内置 Sidecar、LGPL 合规、硬件编码可用性与内置字体。 */
 export const checkEnvironment = (): Promise<EnvironmentReport> =>
