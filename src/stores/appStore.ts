@@ -12,20 +12,29 @@
  * 铁律（AGENTS.md 第 6.2 节）：严禁 `any` / `@ts-ignore`。
  */
 
+import type { UnlistenFn } from "@tauri-apps/api/event";
 import { create } from "zustand";
 
 import {
   cancelJob as cancelJobIpc,
+  cancelModelDownload as cancelModelDownloadApi,
   checkEnvironment,
+  deleteModel as deleteModelApi,
   detectVadSegments,
+  downloadModel as downloadModelApi,
   getSettings,
+  listModels as listModelsApi,
+  onModelProgress,
   probeMedia,
   releaseAsset,
+  setRemoteApiKey as setRemoteApiKeyApi,
   startJob as startJobIpc,
+  updateSettings as updateSettingsApi,
 } from "@/lib/tauri";
 import type {
   AppError,
   AppSettings,
+  AppSettingsPatch,
   CompressPreset,
   CutDetectConfig,
   CutSegment,
@@ -33,6 +42,8 @@ import type {
   JobProgress,
   JobResult,
   MediaAsset,
+  ModelDownloadProgress,
+  ModelStatus,
   SubtitleConfig,
   TaskRequest,
   WorkflowId,
@@ -159,6 +170,33 @@ interface AppState {
   /** 任务视图状态。 */
   jobPhase: JobPhase;
 
+  /* ------------------------------ 模型管理 ------------------------------ */
+  /** 清单中全部模型状态（顺序与后端 `MODEL_MANIFEST` 一致）。 */
+  models: ModelStatus[];
+  /** 模型列表加载中。 */
+  modelsLoading: boolean;
+  /** 模型操作错误（面向用户的中文提示）。 */
+  modelsError: string | null;
+  /** 按 `modelId` 索引的实时下载进度（仅 `downloading` 期间存在）。 */
+  modelProgress: Record<string, ModelDownloadProgress>;
+
+  /** 拉取全部模型状态。 */
+  loadModels: () => Promise<void>;
+  /** 启动下载（命令立即返回，进度走事件）。 */
+  startModelDownload: (modelId: string) => Promise<void>;
+  /** 取消下载并保留 `.part` 以便续传。 */
+  requestCancelModelDownload: (modelId: string) => Promise<void>;
+  /** 删除本地模型文件释放磁盘。 */
+  removeModel: (modelId: string) => Promise<void>;
+  /** 合并一条下载进度事件（局部更新，不整体替换）。 */
+  applyModelProgress: (progress: ModelDownloadProgress) => void;
+
+  /* ------------------------------ 设置写入 ------------------------------ */
+  /** 提交设置补丁；成功返回 `true` 并同步 `settings`。 */
+  updateSettings: (patch: AppSettingsPatch) => Promise<boolean>;
+  /** 写入外部 API Key（空串表示清除）；成功返回 `true`。 */
+  saveRemoteApiKey: (apiKey: string) => Promise<boolean>;
+
   /* ------------------------- Step2 → Step3 闸门与草稿 ------------------------- */
   /** 是否已从 Step 2 进入 Step 3（交付页预填表单）。 */
   deliverStep: boolean;
@@ -237,6 +275,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   jobResult: null,
   jobError: null,
   jobPhase: "idle",
+
+  models: [],
+  modelsLoading: false,
+  modelsError: null,
+  modelProgress: {},
 
   deliverStep: false,
   subtitleConfig: { ...DEFAULT_SUBTITLE_CONFIG },
@@ -438,6 +481,146 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
+  loadModels: async () => {
+    set({ modelsLoading: true, modelsError: null });
+    try {
+      const models = await listModelsApi();
+      set({ models, modelsLoading: false });
+    } catch (error) {
+      set({
+        modelsLoading: false,
+        modelsError: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  startModelDownload: async (modelId) => {
+    set({ modelsError: null });
+    try {
+      const mirror = get().settings?.preferredMirror ?? undefined;
+      await downloadModelApi(modelId, mirror ?? undefined);
+      // 后端已同步发射 Downloading 事件；此处仅确保列表状态不滞后。
+      set((state) => ({
+        models: state.models.map((model) =>
+          model.modelId === modelId && model.state !== "ready"
+            ? { ...model, state: "downloading" }
+            : model,
+        ),
+      }));
+    } catch (error) {
+      set({
+        modelsError: error instanceof Error ? error.message : String(error),
+      });
+      void get().loadModels();
+    }
+  },
+
+  requestCancelModelDownload: async (modelId) => {
+    set({ modelsError: null });
+    try {
+      await cancelModelDownloadApi(modelId);
+      set((state) => {
+        const next = { ...state.modelProgress };
+        delete next[modelId];
+        return { modelProgress: next };
+      });
+      void get().loadModels();
+    } catch (error) {
+      set({
+        modelsError: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  removeModel: async (modelId) => {
+    set({ modelsError: null });
+    try {
+      await deleteModelApi(modelId);
+      set((state) => {
+        const next = { ...state.modelProgress };
+        delete next[modelId];
+        return { modelProgress: next };
+      });
+      void get().loadModels();
+    } catch (error) {
+      set({
+        modelsError: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  applyModelProgress: (progress) => {
+    set((state) => {
+      const nextProgress = { ...state.modelProgress };
+
+      if (progress.state === "downloading") {
+        nextProgress[progress.modelId] = progress;
+      } else {
+        // ready / checksumFailed / notDownloaded：清掉进度条数据。
+        delete nextProgress[progress.modelId];
+      }
+
+      const nextModels = state.models.map((model) => {
+        if (model.modelId !== progress.modelId) {
+          return model;
+        }
+        if (progress.state === "ready") {
+          return {
+            ...model,
+            state: "ready" as const,
+            installedBytes: progress.totalBytes,
+          };
+        }
+        if (progress.state === "checksumFailed") {
+          return { ...model, state: "checksumFailed" as const };
+        }
+        return { ...model, state: progress.state };
+      });
+
+      return { models: nextModels, modelProgress: nextProgress };
+    });
+  },
+
+  updateSettings: async (patch) => {
+    set({ settingsError: null });
+    try {
+      const settings = await updateSettingsApi(patch);
+      set((state) => ({
+        settings,
+        reduceTransparency: deriveReduceTransparency(
+          settings,
+          systemPrefersReducedTransparency(),
+        ),
+        // 仅在用户本次改动默认导出目录时同步；否则保留会话内用户选择。
+        outputDir:
+          patch.defaultOutputDir === undefined
+            ? state.outputDir
+            : settings.defaultOutputDir,
+      }));
+      return true;
+    } catch (error) {
+      set({
+        settingsError: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  },
+
+  saveRemoteApiKey: async (apiKey) => {
+    set({ settingsError: null });
+    try {
+      await setRemoteApiKeyApi(apiKey);
+      // 重新拉取以刷新 `hasRemoteApiKey`（严禁在前端自行推断）。
+      await get().loadSettings();
+      return true;
+    } catch (error) {
+      set({
+        settingsError: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  },
+
   beginDelivery: () => {
     set({ deliverStep: true });
   },
@@ -484,4 +667,53 @@ export function subscribeReduceTransparencyPreference(): () => void {
   return () => {
     query.removeEventListener("change", handler);
   };
+}
+
+/** 模型下载进度订阅句柄（模块级单例）。 */
+let modelProgressUnlisten: UnlistenFn | null = null;
+/** 是否有订阅请求在途（防止并发重复绑定）。 */
+let modelProgressPending = false;
+/** 代际计数：`stop` 后递增，使在途 `.then` 立即自我注销。 */
+let modelProgressGeneration = 0;
+
+/**
+ * 幂等注册模型下载进度监听。
+ *
+ * 重复调用无副作用；须与 [`stopModelProgressSubscription`] 成对使用。
+ */
+export function ensureModelProgressSubscription(): void {
+  if (modelProgressUnlisten !== null || modelProgressPending) {
+    return;
+  }
+  modelProgressPending = true;
+  const generation = modelProgressGeneration;
+
+  void onModelProgress((progress) => {
+    useAppStore.getState().applyModelProgress(progress);
+  })
+    .then((unlisten) => {
+      modelProgressPending = false;
+      if (generation !== modelProgressGeneration) {
+        // 订阅途中已被 stop：立即注销，避免泄漏。
+        unlisten();
+        return;
+      }
+      modelProgressUnlisten = unlisten;
+    })
+    .catch((error: unknown) => {
+      modelProgressPending = false;
+      console.warn("模型下载进度订阅失败", error);
+    });
+}
+
+/**
+ * 注销模型下载进度监听；未注册时幂等。
+ */
+export function stopModelProgressSubscription(): void {
+  modelProgressGeneration += 1;
+  modelProgressPending = false;
+  if (modelProgressUnlisten !== null) {
+    modelProgressUnlisten();
+    modelProgressUnlisten = null;
+  }
 }

@@ -10,8 +10,8 @@
  *   Step 1/2/3，并统一订阅四个任务事件派发到 store；
  * - `M3-02b`：为 `oneStop` 入口接入同构三步流（`OneStopStep2` + `DeliveryStep`）。
  *
- * 说明：真实工作流组件通过 `children` 注入，`settings` 仍由
- * `SidebarShell` 内部占位面板承载。
+ * 说明：真实工作流组件通过 `children` 注入；`settings` 入口由
+ * [`SettingsView`](@/components/settings/SettingsView) 承载（`M3-03b`）。
  */
 
 import { useEffect } from "react";
@@ -19,6 +19,7 @@ import type { ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
 
 import { SidebarShell } from "@/components/layout/SidebarShell";
+import { SettingsView } from "@/components/settings/SettingsView";
 import { DropZoneStep } from "@/components/workflow/DropZoneStep";
 import { OneStopStep2 } from "@/components/workflow/OneStopStep2";
 import { SingleModuleStep2 } from "@/components/workflow/SingleModuleStep2";
@@ -30,6 +31,8 @@ import {
   onJobProgress,
 } from "@/lib/tauri";
 import {
+  ensureModelProgressSubscription,
+  stopModelProgressSubscription,
   subscribeReduceTransparencyPreference,
   useAppStore,
 } from "@/stores/appStore";
@@ -118,6 +121,7 @@ function App() {
   const cutSegments = useAppStore((state) => state.cutSegments);
   const subtitleConfig = useAppStore((state) => state.subtitleConfig);
   const compressPreset = useAppStore((state) => state.compressPreset);
+  const loadModels = useAppStore((state) => state.loadModels);
 
   // 启动自检与服务加载（并行）
   useEffect(() => {
@@ -180,10 +184,14 @@ function App() {
       }
     };
 
+    // 模型下载进度订阅（模块级幂等，与下方 stop 成对）
+    ensureModelProgressSubscription();
+
     void setup();
 
     return () => {
       disposed = true;
+      stopModelProgressSubscription();
       cleanups.forEach((unlisten) => unlisten());
     };
   }, []);
@@ -213,6 +221,14 @@ function App() {
 
   const activeSingle = isSingleWorkflow(activeWorkflow) ? activeWorkflow : null;
   const activeOneStop = activeWorkflow === "oneStop";
+  const activeSettings = activeWorkflow === "settings";
+
+  // 设置页首次打开时拉取模型清单（避免启动即扫描磁盘）
+  useEffect(() => {
+    if (activeSettings) {
+      void loadModels();
+    }
+  }, [activeSettings, loadModels]);
 
   /** 可组装 `TaskRequest` 的工作流集合（单点 3 个 + 一条龙）。 */
   type BuildableWorkflow = "cut" | "subtitle" | "compress" | "oneStop";
@@ -317,6 +333,9 @@ function App() {
 
       {/* 一条龙三步流 */}
       {activeOneStop && renderOneStopWorkflow()}
+
+      {/* 设置面板（非 3 步流） */}
+      {activeSettings && <SettingsView />}
 
       {/* 合规警告横幅：全宽、红底，仅在检测到 GPL 违规时出现 */}
       {envReport?.gplViolation === true && (

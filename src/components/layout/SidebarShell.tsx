@@ -11,7 +11,7 @@
  *
  * # 边界
  *
- * 本组件仅提供导航与设置占位，业务面板由 `App.tsx` 注入 `children`。
+ * 本组件仅提供导航与内容区骨架，业务面板由 `App.tsx` 注入 `children`。
  */
 
 import type { ReactNode } from "react";
@@ -135,42 +135,6 @@ function NavButton({
 }
 
 /**
- * 「模型与设置」占位面板。
- *
- * 设置不是 3 步线性流，故单独渲染一个纯实底占位，
- * 真实面板由 `M3-03` 的 `SettingsView.tsx` 替换。
- */
-function SettingsPlaceholder({ entry }: { entry: NavEntry }) {
-  const Icon = entry.icon;
-
-  return (
-    <section className="flex h-full flex-col gap-6 p-8">
-      <header className="flex flex-col gap-1">
-        <div className="flex items-center gap-2 text-primary">
-          <Icon aria-hidden="true" className="size-5" />
-          <h1 className="text-xl font-semibold tracking-tight text-foreground">
-            {entry.label}
-          </h1>
-        </div>
-        <p className="text-sm text-muted-foreground">
-          模型下载与校验 · 主题与减弱透明 · 外部 API 凭据
-        </p>
-      </header>
-
-      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5">
-        <span className="text-sm font-semibold text-card-foreground">
-          设置面板占位
-        </span>
-        <span className="text-xs leading-5 text-muted-foreground">
-          模型清单、镜像源、API Key 安全表单、主题切换与「减弱透明效果」开关
-          将在 M3-03 接入。当前已具备强类型 IPC 契约与全局状态，可直接对接。
-        </span>
-      </div>
-    </section>
-  );
-}
-
-/**
  * 4+1 应用外壳：左侧导航 + 右侧冷白实底内容区。
  */
 export function SidebarShell({
@@ -239,9 +203,6 @@ export function SidebarShell({
               请从左侧选择一个功能入口开始
             </p>
           </div>
-        )}
-        {activeWorkflow === SETTINGS_ENTRY.id && (
-          <SettingsPlaceholder entry={SETTINGS_ENTRY} />
         )}
       </main>
     </div>
