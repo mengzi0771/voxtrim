@@ -319,7 +319,12 @@ pub trait AsrEngine: Send + Sync {
     ) -> Result<Vec<SubtitleCue>, AppError>;
 }
 ```
-* **`SherpaOnnxAsrAdapter`**：仅在其内部适配 `sherpa-onnx-offline` CLI 参数。根据模型家族（`SenseVoice` vs `Whisper ONNX`）自动映射对应 CLI Flags（例如 `--sense-voice-model` + `--tokens` + `--use-itn=1` + `--num-threads`），将 CLI 输出的文本与 token/segment 时间戳整理为规范化 `Vec<SubtitleCue>`（中文自动按标点及最大单行字数（建议 ≤ 18 字）智能断句）。
+* **`SherpaOnnxAsrAdapter`**：仅在其内部适配 `sherpa-onnx-offline` CLI 参数。根据模型家族自动映射对应 CLI Flags：
+  * **`SenseVoice`**：`--sense-voice-model` + `--tokens` + `--sense-voice-use-itn=1` + `--sense-voice-language=<lang>`；
+  * **`Whisper ONNX`**：`--whisper-encoder` + `--whisper-decoder` + `--tokens`。Whisper 家族**没有** `--whisper-model` 单文件开关，必须分别给出 encoder 与 decoder（按模型目录内实际文件解析）；语种非 `auto` 时追加 `--whisper-language=<lang>`，`auto` 由模型自行推断故**省略**该开关；
+  * **两家族共用**：`--num-threads=<N>`（`ASR_NUM_THREADS`，当前为 `2`），末尾追加输入 WAV 路径。
+
+  CLI 输出的文本与 token/segment 时间戳整理为规范化 `Vec<SubtitleCue>`（中文自动按标点及最大单行字数（建议 ≤ 18 字）智能断句）。
 * **`RemoteWhisperApiAdapter`**：实现相同 `AsrEngine` Trait。从 `secrets` 读取 `keyring` 中的 API Key；若待识别 WAV 超过远程接口单文件限制（如 25 MB），在适配器内部自动转码为单声道 64kbps M4A/MP3 或按静音分段上传并合并结果。
 
 #### C. FFmpeg 进度解析规范

@@ -132,6 +132,19 @@ export const PRESENTATIONS: Record<ErrorCode, ErrorPresentation> = {
   },
 };
 
+/**
+ * 未知错误码的兜底呈现。
+ *
+ * `isAppError`（`src/stores/appStore.ts`）只校验 `code` 为字符串，不校验其是否属于
+ * 当前 `ErrorCode` 联合；后端新增错误码而本表未同步时，`PRESENTATIONS[code]` 运行期
+ * 为 `undefined`。此处兜底保证卡片永远可渲染，绝不因映射缺失而白屏。
+ */
+const UNKNOWN_CODE_PRESENTATION: ErrorPresentation = {
+  title: "未知错误",
+  guidance: "请重试一次；若持续出现，请展开并复制排障详情后反馈。",
+  showSettingsEntry: false,
+};
+
 /** 需从排障详情中剔除的行模式（panic / 回溯 / Rust 环境变量）。 */
 const NOISE_LINE_PATTERNS: readonly RegExp[] = [
   /^thread '.*' panicked at/,
@@ -194,7 +207,9 @@ export function sanitizeDetail(detail: string): string {
  * - 不使用 `error.userMessage` 覆盖 `title` / `guidance`。
  */
 export function presentError(error: AppError): ErrorView {
-  const presentation = PRESENTATIONS[error.code];
+  // 以 string 索引视图读取，如实表达"运行期可能缺失"（类型层面 Record<ErrorCode,_> 不含 undefined）
+  const known: Record<string, ErrorPresentation | undefined> = PRESENTATIONS;
+  const presentation = known[error.code] ?? UNKNOWN_CODE_PRESENTATION;
   return {
     code: error.code,
     title: presentation.title,
