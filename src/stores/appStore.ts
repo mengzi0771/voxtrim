@@ -238,6 +238,8 @@ interface AppState {
   cancelJob: () => Promise<void>;
   /** 复位任务状态为 `idle`。 */
   resetJob: () => void;
+  /** 清除当前任务错误（不影响任务阶段与其余任务状态）。 */
+  clearJobError: () => void;
 
   /** 从 Step 2 进入 Step 3 交付页。 */
   beginDelivery: () => void;
@@ -479,6 +481,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       jobPhase: "idle",
       deliverStep: false,
     });
+  },
+
+  clearJobError: () => {
+    set({ jobError: null });
   },
 
   loadModels: async () => {

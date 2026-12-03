@@ -5,11 +5,11 @@
  * - 表单与结果卡片为核心内容区，保持纯净冷白实底；
  * - 仅居中进度胶囊使用 Liquid Glass（`reduceTransparency` 时降级实底）；
  * - 目录选择、文件夹定位分别经 `pickOutputDir` / `revealInFolder` 封装。
+ * - 任务失败统一经 `ErrorAlertCard` 呈现结构化错误码与脱敏排障详情。
  */
 
 import { useEffect, useState } from "react";
 import {
-  AlertCircle,
   CheckCircle2,
   FolderOpen,
   Loader2,
@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import { pickOutputDir, revealInFolder } from "@/lib/tauri";
+import { ErrorAlertCard } from "@/components/common/ErrorAlertCard";
 import { useAppStore } from "@/stores/appStore";
 import { cn } from "@/lib/utils";
 import type { JobStage, TaskRequest } from "@/types/ipc";
@@ -127,6 +128,8 @@ export function DeliveryStep({ workflow, buildRequest }: DeliveryStepProps) {
   const startJob = useAppStore((state) => state.startJob);
   const cancelJob = useAppStore((state) => state.cancelJob);
   const resetJob = useAppStore((state) => state.resetJob);
+  const setActiveWorkflow = useAppStore((state) => state.setActiveWorkflow);
+  const clearJobError = useAppStore((state) => state.clearJobError);
   const reduceTransparency = useAppStore((state) => state.reduceTransparency);
 
   const [baseName, setBaseName] = useState<string>(() =>
@@ -176,6 +179,23 @@ export function DeliveryStep({ workflow, buildRequest }: DeliveryStepProps) {
       return;
     }
     void startJob(buildRequest(effectiveDir, trimmedName));
+  };
+
+  // 重试前置校验：仅检查参数有效性，与 jobPhase 无关
+  const canRetryNow = !nameInvalid && effectiveDir !== "";
+
+  const handleRetry = (): void => {
+    if (!canRetryNow) {
+      return;
+    }
+    if (jobPhase === "failed") {
+      resetJob();
+    }
+    void startJob(buildRequest(effectiveDir, trimmedName));
+  };
+
+  const handleOpenSettings = (): void => {
+    setActiveWorkflow("settings");
   };
 
   const handleReveal = (path: string): void => {
@@ -274,6 +294,16 @@ export function DeliveryStep({ workflow, buildRequest }: DeliveryStepProps) {
             </button>
           </div>
         </section>
+      )}
+
+      {/* 启动即失败（如 TASK_BUSY）：jobPhase 仍为 idle，必须单独渲染 */}
+      {jobPhase === "idle" && jobError !== null && (
+        <ErrorAlertCard
+          error={jobError}
+          onRetry={handleRetry}
+          onOpenSettings={handleOpenSettings}
+          onDismiss={clearJobError}
+        />
       )}
 
       {isRunning && (
@@ -397,26 +427,13 @@ export function DeliveryStep({ workflow, buildRequest }: DeliveryStepProps) {
         </section>
       )}
 
-      {jobPhase === "failed" && (
-        <section className="flex flex-col gap-3 rounded-xl border border-red-300 bg-card p-5 dark:border-red-800">
-          <div className="flex items-center gap-2 text-red-600 dark:text-red-400">
-            <AlertCircle aria-hidden="true" className="size-5" />
-            <span className="text-sm font-semibold">任务失败</span>
-          </div>
-          <p className="text-sm text-foreground">
-            {jobError !== null ? jobError.userMessage : "未知错误"}
-          </p>
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={resetJob}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-4 py-2 text-sm text-foreground hover:border-primary/60"
-            >
-              <RotateCcw aria-hidden="true" className="size-3.5" />
-              再来一次
-            </button>
-          </div>
-        </section>
+      {jobPhase === "failed" && jobError !== null && (
+        <ErrorAlertCard
+          error={jobError}
+          onRetry={handleRetry}
+          onOpenSettings={handleOpenSettings}
+          onDismiss={resetJob}
+        />
       )}
 
       {jobPhase === "cancelled" && (
