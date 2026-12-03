@@ -405,7 +405,7 @@ flowchart LR
     * 提供可折叠的“复制排障详情（`code` + 脱敏 `detail`）”，严禁向用户直接暴露原始 Rust Panic 或系统堆栈。
   * 在开发态使用 `tmp/samples/` 完成**端到端全量闭环实测**：
     1. **口播一条龙**：`cfr_speech_short.mp4` 拖入 → VAD 识别与试听微调 → SenseVoice 识别 → 开启硬字幕烧录 + `< 25 MB` 压缩 → 验证输出成片体积 `< 25 MB`、音画同步、字幕与切气口后画面严丝合缝、中文字幕无方块乱码；
-    2. **单点独立闭环**：「气口切除」（纯音频 M4A）、「字幕提取」（仅输出 `.srt`/`.txt`）、「视频瘦身」（`< 100 MB`）各自独立跑通；
+    2. **单点独立闭环**：「气口切除」（纯音频 WAV）、「字幕提取」（仅输出 `.srt`/`.txt`）、「视频瘦身」（`< 100 MB`）各自独立跑通；
     3. **VFR 与 MKV 边界实测**：`vfr_screen_record.mp4` 触发按需 CFR 归一化且音画不漂移；`compat_mkv_hevc.mkv` 自动生成 Proxy 流畅播放；`video_no_audio.mp4` 正确阻断并提示 `MEDIA_NO_AUDIO_STREAM`；
     4. **强杀取消与清道夫实测**：任务执行中途点击取消 & 直接关闭窗口，验证任务管理器无残留 `ffmpeg` / `sherpa-onnx` 僵尸进程且 `app_cache_dir/jobs/` 目录彻底清空。
 * **改动文件范围**（≤ 5 个前端/测试文档文件）：
