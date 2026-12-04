@@ -62,6 +62,7 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
   const compressPreset = useAppStore((state) => state.compressPreset);
   const setCompressPreset = useAppStore((state) => state.setCompressPreset);
   const beginDelivery = useAppStore((state) => state.beginDelivery);
+  const clearAsset = useAppStore((state) => state.clearAsset);
 
   const detectedAssetRef = useRef<string | null>(null);
 
@@ -279,7 +280,16 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
         </section>
       )}
 
-      <div className="mt-8 flex justify-end">
+      <div className="mt-8 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => {
+            void clearAsset();
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border px-4 py-2 text-sm text-foreground hover:border-primary/60"
+        >
+          上一步 · 更换素材
+        </button>
         <button
           type="button"
           onClick={beginDelivery}

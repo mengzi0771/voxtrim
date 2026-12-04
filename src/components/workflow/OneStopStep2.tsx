@@ -73,6 +73,7 @@ export function OneStopStep2(): JSX.Element | null {
     (state) => state.setOneStopCompressEnabled,
   );
   const beginDelivery = useAppStore((state) => state.beginDelivery);
+  const clearAsset = useAppStore((state) => state.clearAsset);
 
   const detectedAssetRef = useRef<string | null>(null);
 
@@ -334,7 +335,16 @@ export function OneStopStep2(): JSX.Element | null {
           </p>
         )}
 
-        <div className="flex justify-end">
+        <div className="flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => {
+              void clearAsset();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-4 py-2 text-sm text-foreground hover:border-primary/60"
+          >
+            上一步 · 更换素材
+          </button>
           <button
             type="button"
             disabled={!canProceed}

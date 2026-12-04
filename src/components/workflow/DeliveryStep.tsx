@@ -128,6 +128,7 @@ export function DeliveryStep({ workflow, buildRequest }: DeliveryStepProps) {
   const startJob = useAppStore((state) => state.startJob);
   const cancelJob = useAppStore((state) => state.cancelJob);
   const resetJob = useAppStore((state) => state.resetJob);
+  const clearAsset = useAppStore((state) => state.clearAsset);
   const setActiveWorkflow = useAppStore((state) => state.setActiveWorkflow);
   const clearJobError = useAppStore((state) => state.clearJobError);
   const reduceTransparency = useAppStore((state) => state.reduceTransparency);
@@ -414,7 +415,16 @@ export function DeliveryStep({ workflow, buildRequest }: DeliveryStepProps) {
               )}
             </div>
           )}
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void clearAsset();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-4 py-2 text-sm text-foreground hover:border-primary/60"
+            >
+              换个素材
+            </button>
             <button
               type="button"
               onClick={resetJob}
@@ -439,7 +449,16 @@ export function DeliveryStep({ workflow, buildRequest }: DeliveryStepProps) {
       {jobPhase === "cancelled" && (
         <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5">
           <p className="text-sm text-foreground">已取消，临时文件已清理</p>
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void clearAsset();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-4 py-2 text-sm text-foreground hover:border-primary/60"
+            >
+              换个素材
+            </button>
             <button
               type="button"
               onClick={resetJob}
