@@ -118,9 +118,6 @@ function App() {
   const jobPhase = useAppStore((state) => state.jobPhase);
   const jobResult = useAppStore((state) => state.jobResult);
   const deliverStep = useAppStore((state) => state.deliverStep);
-  const cutSegments = useAppStore((state) => state.cutSegments);
-  const subtitleConfig = useAppStore((state) => state.subtitleConfig);
-  const compressPreset = useAppStore((state) => state.compressPreset);
   const loadModels = useAppStore((state) => state.loadModels);
 
   // 启动自检与服务加载（并行）
@@ -259,12 +256,13 @@ function App() {
         };
       }
       if (workflow === "cut") {
-        return { ...base, cut: { segments: cutSegments } };
+        // 必须用 getState() 读取，避免闭包读到旧的片段列表（与一条龙分支同源）
+        return { ...base, cut: { segments: useAppStore.getState().cutSegments } };
       }
       if (workflow === "subtitle") {
-        return { ...base, subtitle: subtitleConfig };
+        return { ...base, subtitle: useAppStore.getState().subtitleConfig };
       }
-      return { ...base, compress: { preset: compressPreset } };
+      return { ...base, compress: { preset: useAppStore.getState().compressPreset } };
     };
 
   /** 渲染单点三步流主体。 */
