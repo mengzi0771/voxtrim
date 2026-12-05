@@ -186,6 +186,17 @@ pub fn plan_compress(
 // 编码策略 Trait 与实现
 // ---------------------------------------------------------------------------
 
+/// 单次编码尝试失败后，是否必须立刻终止整条回退链（不再尝试下一个编码器）。
+///
+/// 仅「用户取消」属于终止条件：取消是用户的明确意图，继续换编码器重跑
+/// 既违背意图、又会与 [`TaskProcessGuard`] 的强杀流程竞争。
+/// 其余错误（编码器不可用、参数不兼容、IO 失败等）一律视为可回退，
+/// 由 [`FALLBACK_ENCODER`] 等后续候选兜底。
+#[must_use]
+pub fn is_fatal_attempt(error: &AppError) -> bool {
+    error.code == ErrorCode::TaskCancelled
+}
+
 /// 编码策略：仅决定候选编码器顺序，实际降级重试由 [`run_compress_job`] 统一实现。
 pub trait VideoEncoder: Send + Sync {
     /// 策略可读名称（日志与排障用）。
@@ -450,9 +461,11 @@ pub async fn run_compress_job(
                 succeeded = true;
                 break;
             }
-            // 取消必须立即上抛，绝不降级重试
-            Err(error) if error.code == ErrorCode::TaskCancelled => return Err(error),
             Err(error) => {
+                // 取消必须立即上抛，绝不降级重试
+                if is_fatal_attempt(&error) {
+                    return Err(error);
+                }
                 tracing::warn!(
                     code = error.code.as_str(),
                     strategy = strategy.name(),
@@ -746,6 +759,59 @@ mod tests {
     fn open264_candidates_only_software() {
         let candidates = OpenH264Encoder.candidates();
         assert_eq!(candidates, vec!["libopenh264"]);
+    }
+
+    #[test]
+    fn cancel_attempt_is_fatal_and_aborts_fallback() {
+        let cancelled = AppError::new(ErrorCode::TaskCancelled, "用户取消");
+        assert!(is_fatal_attempt(&cancelled), "取消必须终止回退链");
+    }
+
+    #[test]
+    fn encode_and_io_failures_are_retryable() {
+        for code in [
+            ErrorCode::EncodeFailed,
+            ErrorCode::InternalIoError,
+            ErrorCode::EnvBinaryMissing,
+            ErrorCode::MediaUnsupported,
+        ] {
+            let error = AppError::new(code, "测试用错误");
+            assert!(
+                !is_fatal_attempt(&error),
+                "{code:?} 必须允许回退到下一个编码器"
+            );
+        }
+    }
+
+    #[test]
+    fn hardware_first_candidates_are_exactly_hardware_then_software() {
+        let candidates = HardwareFirstEncoder.candidates();
+        if cfg!(target_os = "windows") {
+            assert_eq!(candidates, vec!["h264_mf", "libopenh264"]);
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(candidates, vec!["h264_videotoolbox", "libopenh264"]);
+        } else {
+            assert_eq!(candidates, vec!["libopenh264"]);
+        }
+        // 软编兜底必须始终是可回退链的最后一环
+        assert_eq!(candidates.last(), Some(&FALLBACK_ENCODER));
+    }
+
+    #[test]
+    fn no_strategy_ever_offers_a_gpl_encoder() {
+        for strategy in [&HardwareFirstEncoder as &dyn VideoEncoder, &OpenH264Encoder] {
+            for encoder in strategy.candidates() {
+                let lower = encoder.to_ascii_lowercase();
+                for forbidden in ["libx264", "libx265", "libfdk_aac", "nvenc"] {
+                    assert!(
+                        !lower.contains(forbidden),
+                        "策略 {} 不得提供 {}（GPL / v1.0 范围外）",
+                        strategy.name(),
+                        encoder
+                    );
+                }
+            }
+        }
     }
 
     // -----------------------------------------------------------------
