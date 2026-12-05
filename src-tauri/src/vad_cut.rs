@@ -824,7 +824,8 @@ pub async fn detect_vad_segments_command(
     let job_dir = media_io::asset_job_dir(&cache_root(app)?, &asset.id)?;
     let source = Path::new(&asset.source_path);
     let wav =
-        media_io::extract_audio_16k(app, source, &job_dir, true, asset.duration_ms, |_| {}).await?;
+        media_io::extract_audio_16k(app, source, &job_dir, true, asset.duration_ms, |_| {}).await;
+    let wav = wav?;
 
     let binary = env_check::resolve_sidecar(app, BIN_VAD)?;
     let model = resolve_silero_model(app)?;
@@ -843,7 +844,8 @@ pub async fn detect_vad_segments_command(
     let _ = guard.wait_all(CHILD_WAIT_TIMEOUT).await;
 
     let spans = spans?;
-    build_segments(&spans, asset.duration_ms, &params)
+    let segments = build_segments(&spans, asset.duration_ms, &params)?;
+    Ok(segments)
 }
 
 // ---------------------------------------------------------------------------
