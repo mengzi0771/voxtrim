@@ -45,6 +45,13 @@ src-tauri/resources/fonts/*.ttf
 src-tauri/resources/fonts/*.otf
 src-tauri/resources/fonts/*.ttc
 
+# 例外：随包分发的 OFL 内置中文字体必须入库（M4-03）
+# 合规门禁 scripts/check_license_compliance.mjs 要求构建期字体已存在于工作区，
+# 故此处放行 Noto Sans SC Bold 单字重（8.5 MB，OFL 1.1 允许随软件分发）。
+!src-tauri/resources/fonts/NotoSansSC-Bold.otf
+!src-tauri/resources/fonts/OFL.txt
+!src-tauri/resources/fonts/SOURCE.md
+
 # 本地临时音视频样本、模型与缓存目录（符合 AGENTS.md 约定）
 tmp/
 temp/
