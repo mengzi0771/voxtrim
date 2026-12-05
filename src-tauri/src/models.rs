@@ -28,6 +28,15 @@ use crate::error::{AppError, ErrorCode};
 // 清单声明
 // ---------------------------------------------------------------------------
 
+/// 模型主源：决定不带镜像时 `primary_url` 指向哪里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelSource {
+    /// GitHub Releases 单文件资产（仅 silero-vad-v5 可用）。
+    Github,
+    /// HuggingFace 单文件（`<hf_repo>/resolve/main/<url_name>`）。
+    HuggingFace,
+}
+
 /// 单个模型文件在清单中的声明。
 #[derive(Debug, Clone, Copy)]
 pub struct ModelFile {
@@ -46,26 +55,33 @@ pub struct ModelSpec {
     pub id: &'static str,
     /// 面向用户展示的名称。
     pub display_name: &'static str,
-    /// GitHub Releases 标签（主源）。
+    /// 主源类型。
+    pub source: ModelSource,
+    /// GitHub Releases 标签（仅 `ModelSource::Github` 参与 URL 构造）。
     pub github_tag: &'static str,
-    /// HuggingFace 仓库路径（镜像源用）。
+    /// HuggingFace 仓库路径（HuggingFace 主源与全部镜像源共用）。
     pub hf_repo: &'static str,
+    /// 远端文件名；`None` 表示与 `name` 相同。
+    pub url_name: Option<&'static str>,
     /// 该模型包含的全部文件声明。
     pub files: &'static [ModelFile],
 }
 
 /// 全部本地模型清单（恰好 3 项，字节数照抄 `docs/spec.md` 第 4.4 节）。
 ///
-/// `sherpa-onnx-whisper-small` 的 SHA256 当前无法离线核实，一律填 `None`
-/// （跳过校验），见 `TODO.md` 待补项。
+/// 三个模型的全部文件均已内置 SHA256 校验值。主源因模型而异：`silero-vad-v5`
+/// 走 GitHub Releases 单文件资产，另两个 ASR 模型走 HuggingFace 单文件
+/// （`csukuangfj/*` 命名空间；GitHub Releases 仅提供 `.tar.bz2` 打包件，不作为单文件主源）。
 pub const MODEL_MANIFEST: &[ModelSpec] = &[
     ModelSpec {
         id: "silero-vad-v5",
         display_name: "Silero VAD v5",
+        source: ModelSource::Github,
         github_tag: "asr-models",
-        hf_repo: "k2-fsa/silero-vad-v5",
+        hf_repo: "csukuangfj/vad",
+        url_name: Some("silero_vad_v5.onnx"),
         files: &[ModelFile {
-            name: "silero_vad.onnx",
+            name: "silero_vad.onnx", // 落地名不变（下游硬编码依赖）
             bytes: 2_313_101,
             sha256: Some("6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396"),
         }],
@@ -73,8 +89,10 @@ pub const MODEL_MANIFEST: &[ModelSpec] = &[
     ModelSpec {
         id: "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8",
         display_name: "SenseVoice 中文增强版（推荐）",
-        github_tag: "asr-models",
-        hf_repo: "k2-fsa/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8",
+        source: ModelSource::HuggingFace,
+        github_tag: "asr-models", // 保留字段以维持结构一致，HuggingFace 源下不参与 URL 构造
+        hf_repo: "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+        url_name: None,
         files: &[
             ModelFile {
                 name: "model.int8.onnx",
@@ -95,23 +113,31 @@ pub const MODEL_MANIFEST: &[ModelSpec] = &[
     ModelSpec {
         id: "sherpa-onnx-whisper-small",
         display_name: "Whisper Small 多语种兜底",
+        source: ModelSource::HuggingFace,
         github_tag: "asr-models",
-        hf_repo: "k2-fsa/sherpa-onnx-whisper-small",
+        hf_repo: "csukuangfj/sherpa-onnx-whisper-small",
+        url_name: None,
         files: &[
             ModelFile {
                 name: "small-encoder.int8.onnx",
                 bytes: 112_442_483,
-                sha256: None,
+                sha256: Some(
+                    "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9",
+                ),
             },
             ModelFile {
                 name: "small-decoder.int8.onnx",
                 bytes: 262_226_114,
-                sha256: None,
+                sha256: Some(
+                    "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee",
+                ),
             },
             ModelFile {
                 name: "small-tokens.txt",
                 bytes: 816_730,
-                sha256: None,
+                sha256: Some(
+                    "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+                ),
             },
         ],
     },
@@ -188,20 +214,33 @@ fn dir_has_part(dir: &Path) -> bool {
 // URL 构造（纯逻辑）
 // ---------------------------------------------------------------------------
 
-/// 主源（GitHub Releases）：
-/// `https://github.com/k2-fsa/sherpa-onnx/releases/download/<tag>/<name>`。
+/// 远端文件名：`spec.url_name` 存在时优先，否则回退到落地文件名 `file.name`。
+fn remote_name<'a>(file: &'a ModelFile, spec: &'a ModelSpec) -> &'a str {
+    spec.url_name.unwrap_or(file.name)
+}
+
+/// 主源 URL（因模型而异）：
+/// * [`ModelSource::Github`] → `https://github.com/k2-fsa/sherpa-onnx/releases/download/<tag>/<name>`；
+/// * [`ModelSource::HuggingFace`] → `https://huggingface.co/<hf_repo>/resolve/main/<name>`。
 #[must_use]
 pub fn primary_url(spec: &ModelSpec, file: &ModelFile) -> String {
-    format!(
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/{}/{}",
-        spec.github_tag, file.name
-    )
+    let name = remote_name(file, spec);
+    match spec.source {
+        ModelSource::Github => format!(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/{}/{name}",
+            spec.github_tag
+        ),
+        ModelSource::HuggingFace => {
+            format!("https://huggingface.co/{}/resolve/main/{name}", spec.hf_repo)
+        }
+    }
 }
 
 /// 镜像源：`<mirror>/<hf_repo>/resolve/main/<name>`，`mirror` 尾部斜杠归一化。
 ///
-/// `mirror` 为 `None` / 空串 / 纯空白时返回 `None`。`"https://hf-mirror.com"`、
-/// `"https://hf-mirror.com/"`、`"https://hf-mirror.com///"` 产出完全相同的 URL。
+/// 两种 `source` 均支持；`mirror` 为 `None` / 空串 / 纯空白时返回 `None`。
+/// `"https://hf-mirror.com"`、`"https://hf-mirror.com/"`、`"https://hf-mirror.com///"`
+/// 产出完全相同的 URL。
 #[must_use]
 pub fn mirror_url(mirror: Option<&str>, spec: &ModelSpec, file: &ModelFile) -> Option<String> {
     let trimmed = mirror?.trim();
@@ -214,7 +253,8 @@ pub fn mirror_url(mirror: Option<&str>, spec: &ModelSpec, file: &ModelFile) -> O
     }
     Some(format!(
         "{base}/{}/resolve/main/{}",
-        spec.hf_repo, file.name
+        spec.hf_repo,
+        remote_name(file, spec)
     ))
 }
 
@@ -571,8 +611,10 @@ mod tests {
     const TEST_SPEC: ModelSpec = ModelSpec {
         id: "test-model",
         display_name: "Test Model",
+        source: ModelSource::Github,
         github_tag: "asr-models",
         hf_repo: "org/repo",
+        url_name: None,
         files: &[TEST_FILE],
     };
 
@@ -597,6 +639,81 @@ mod tests {
             primary_url(&TEST_SPEC, &TEST_FILE),
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/model.onnx"
         );
+    }
+
+    #[test]
+    fn primary_url_uses_huggingface_for_hf_source() {
+        const HF_SPEC: ModelSpec = ModelSpec {
+            id: "test-hf",
+            display_name: "Test HF Model",
+            source: ModelSource::HuggingFace,
+            github_tag: "asr-models",
+            hf_repo: "org/repo",
+            url_name: None,
+            files: &[TEST_FILE],
+        };
+        assert_eq!(
+            primary_url(&HF_SPEC, &TEST_FILE),
+            "https://huggingface.co/org/repo/resolve/main/model.onnx"
+        );
+    }
+
+    #[test]
+    fn url_name_overrides_remote_file_name() {
+        const RENAMED_SPEC: ModelSpec = ModelSpec {
+            id: "test-renamed",
+            display_name: "Test Renamed Model",
+            source: ModelSource::Github,
+            github_tag: "asr-models",
+            hf_repo: "org/repo",
+            url_name: Some("remote.onnx"),
+            files: &[TEST_FILE],
+        };
+        let url = primary_url(&RENAMED_SPEC, &TEST_FILE);
+        assert!(url.ends_with("/remote.onnx"), "URL 应以远端文件名结尾：{url}");
+        assert_eq!(TEST_FILE.name, "model.onnx", "落地文件名不得受 url_name 影响");
+    }
+
+    #[test]
+    fn mirror_url_honors_url_name_for_github_source() {
+        const SILERO_SPEC: ModelSpec = ModelSpec {
+            id: "silero-vad-v5",
+            display_name: "Silero VAD v5",
+            source: ModelSource::Github,
+            github_tag: "asr-models",
+            hf_repo: "csukuangfj/vad",
+            url_name: Some("silero_vad_v5.onnx"),
+            files: &[ModelFile {
+                name: "silero_vad.onnx",
+                bytes: 2_313_101,
+                sha256: None,
+            }],
+        };
+        assert_eq!(
+            mirror_url(Some("https://hf-mirror.com"), &SILERO_SPEC, &SILERO_SPEC.files[0]),
+            Some(
+                "https://hf-mirror.com/csukuangfj/vad/resolve/main/silero_vad_v5.onnx"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn manifest_all_files_have_sha256() {
+        for spec in MODEL_MANIFEST {
+            for file in spec.files {
+                let sha = file
+                    .sha256
+                    .unwrap_or_else(|| panic!("模型 {} 的文件 {} 缺少内置 SHA256", spec.id, file.name));
+                assert_eq!(sha.len(), 64, "文件 {} 的 SHA256 长度必须为 64：{sha}", file.name);
+                assert!(
+                    sha.chars()
+                        .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+                    "文件 {} 的 SHA256 必须为小写十六进制：{sha}",
+                    file.name
+                );
+            }
+        }
     }
 
     #[test]

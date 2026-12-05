@@ -338,9 +338,21 @@ pub trait AsrEngine: Send + Sync {
   2. `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8`（**默认开箱推荐 ASR**，约 230 MB）：兼顾纯 CPU 速度、中文/中英混读准确率与自动标点。
   3. `sherpa-onnx-whisper-small`（可选安装，约 450 MB）：复杂多语种兜底。
 * **下载与校验流程**：
-  1. 支持配置主源（GitHub Releases）与国内加速镜像源（如 `hf-mirror` / 自定义镜像前缀）；
+  1. 按模型声明真实主源（详见下表），并支持配置国内加速镜像源（如 `hf-mirror` / 自定义镜像前缀）；
   2. 下载写入 `app_data_dir/models/.downloads/<model_id>/<file>.part`，支持 `HTTP Range` 断点续传；
   3. 全部文件下载完成后逐一计算 **SHA256**，与内置 `ModelManifest` 绝对匹配后原子重命名至正式目录；任何校验不匹配删除 `.part` 并返回 `MODEL_CHECKSUM_MISMATCH`。
+* **主源与镜像源矩阵**：
+
+  | 模型 `id` | 主源 | 远端文件名 | 落地文件名 |
+  | :--- | :--- | :--- | :--- |
+  | `silero-vad-v5` | GitHub Releases 单文件资产 | `silero_vad_v5.onnx` | `silero_vad.onnx` |
+  | `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8` | HuggingFace 单文件（`csukuangfj/*` 命名空间） | `model.int8.onnx` / `tokens.txt` | 同远端名 |
+  | `sherpa-onnx-whisper-small` | HuggingFace 单文件（`csukuangfj/*` 命名空间） | `small-encoder.int8.onnx` / `small-decoder.int8.onnx` / `small-tokens.txt` | 同远端名 |
+
+  * `silero-vad-v5` 主源为 GitHub Releases 单文件资产 `silero_vad_v5.onnx`（落地名保持 `silero_vad.onnx` 不变）。
+  * `sherpa-onnx-sense-voice-...-int8` 与 `sherpa-onnx-whisper-small` 主源为 HuggingFace 单文件（`csukuangfj/*` 命名空间）；GitHub Releases 仅提供 `.tar.bz2` 打包件，**不作为下载器的单文件主源**。
+  * 镜像源语义统一为「替换 host 前缀，保留 `<hf_repo>/resolve/main/<远端文件名>` 路径」，故 `hf-mirror.com` 前缀对上述三种模型**全部适用**。
+  * 三个模型的全部文件**均内置 SHA256**，不再有"暂未内置校验值仅告警跳过"的例外。
 
 ---
 
