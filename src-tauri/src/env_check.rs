@@ -162,15 +162,11 @@ fn dev_binary_path(logical_name: &str, triple: &str) -> Option<PathBuf> {
     )
 }
 
-/// 解析生产期二进制绝对路径：Tauri Resource 目录下的 `binaries/`。
-///
-/// Tauri v2 的 `externalBin` 在安装包中与主可执行文件同级，
-/// 因此从 Resource 目录向上一级拼出 `binaries/<name>-<triple>[.exe]`。
-fn prod_binary_path(app: &AppHandle, logical_name: &str, triple: &str) -> Option<PathBuf> {
-    let relative = PathBuf::from("..")
-        .join("binaries")
-        .join(binary_file_name(logical_name, triple));
-    app.path().resolve(relative, BaseDirectory::Resource).ok()
+/// 解析生产期二进制绝对路径：`externalBin` 在安装包中与主可执行文件同目录，
+/// 且文件名已剥掉 `-<triple>` 后缀，故一律用 Tauri 的 `resolve_external_bin`
+/// （其内部基于 `external_bin_dir()`，Windows 会自动补 `.exe`）。
+fn prod_binary_path(app: &AppHandle, logical_name: &str) -> Option<PathBuf> {
+    app.path().resolve_external_bin(logical_name).ok()
 }
 
 /// 按「开发期优先、生产期兜底」的顺序解析 Sidecar 绝对路径。
@@ -182,7 +178,7 @@ fn resolve_binary(app: &AppHandle, logical_name: &str, triple: &str) -> Option<P
     if dev.is_some() {
         return dev;
     }
-    prod_binary_path(app, logical_name, triple).filter(|path| path.is_file())
+    prod_binary_path(app, logical_name).filter(|path| path.is_file())
 }
 
 /// 解析内置 Sidecar 的绝对路径，供 `media_io` 等模块复用同一套查找口径。

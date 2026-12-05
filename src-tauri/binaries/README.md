@@ -22,6 +22,18 @@
 - 上述二进制由 `M1-03` 的 `check_environment` 在运行期自检，由 `M4-01` 的
   `pnpm check:compliance` 在构建期扫描。
 
-> 注意：`bundle.externalBin` 声明将在 `M4-03` Release 收口时写入
-> [`src-tauri/tauri.conf.json`](../tauri.conf.json)。在 `M0-01` 资产就位前
-> 提前声明会导致 `tauri build` 因找不到文件而失败，故当前刻意留空。
+## 打包声明（已生效）
+
+[`src-tauri/tauri.conf.json`](../tauri.conf.json) 的 `bundle` 段现已声明上述资产：
+
+1. `bundle.externalBin` 已声明四个 Sidecar（路径相对 `src-tauri/`，**不带**三元组、**不带**
+   `.exe`）。构建时由 `tauri-build` 按当前目标平台剥掉 `-<triple>` 后缀，复制到
+   `target/<profile>/`（与主可执行文件同级）；安装包内同样与主 exe 同级。运行期由
+   `app.path().resolve_external_bin()` 解析，**不再**从 Resource 目录向上一级拼接。
+2. `bundle.resources` 已声明 `resources/fonts/*` → `fonts/` 与 `binaries/*.dll` → 资源根
+   （Windows 上即与主 exe 同目录）。由于 `sherpa-onnx-vad` / `sherpa-onnx-offline`
+   硬依赖 `onnxruntime.dll`，该 DLL **必须**与它们处于同一目录。
+3. **干净克隆注意事项**：本目录下的可执行体与 DLL 均被 [.gitignore](../../.gitignore)
+   拦截，克隆后必须先按上表放入对应文件。否则 `bundle.externalBin` 与
+   `bundle.resources` 的 glob 都会匹配不到任何文件，`cargo build` / `cargo test` /
+   `pnpm tauri build` 将直接失败——这是预期行为，请勿通过修改配置规避。
