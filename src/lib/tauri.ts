@@ -45,6 +45,10 @@ export const toMediaSrc = (path: string): string => convertFileSrc(path);
 export const pickOutputDir = (): Promise<string | null> =>
   invoke<string | null>("pick_output_dir");
 
+/** 打开系统原生文件选择框选择媒体文件，用户取消时返回 `null`。 */
+export const pickMediaFile = (): Promise<string | null> =>
+  invoke<string | null>("pick_media_file");
+
 /** 校验内置 Sidecar、LGPL 合规、硬件编码可用性与内置字体。 */
 export const checkEnvironment = (): Promise<EnvironmentReport> =>
   invoke<EnvironmentReport>("check_environment");

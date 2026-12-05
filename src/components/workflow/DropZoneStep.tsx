@@ -4,18 +4,19 @@
  * 边界：
  * - 拖放路径来源为 Tauri v2 原生 `onDragDropEvent`（`@tauri-apps/api/webview`），
  *   浏览器 `DataTransfer` 在 Tauri v2 下不携带本地路径；
- * - `<input type="file">` 仅作为无路径兜底，选中后提示用户拖拽（Tauri 无法从
- *   `File` 对象还原绝对路径，且本任务禁止安装额外插件）；
+ * - 点击选择走 Rust `pick_media_file` 原生文件框（`tauri-plugin-dialog`），拿到真实
+ *   本地绝对路径；浏览器 `<input type="file">` 只能拿到伪造路径，已弃用；
  * - 探测结果写入全局 store，由 `App.tsx` 切换到 Step 2。
  *
  * 视觉：拖拽高亮框属 Liquid Glass 白名单；`reduceTransparency` 时降级纯实底。
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { FileAudio, FileVideo, Loader2, Upload, X } from "lucide-react";
 
 import { useAppStore } from "@/stores/appStore";
+import { pickMediaFile } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
 import type { MediaAsset, MediaKind } from "@/types/ipc";
 
@@ -61,7 +62,6 @@ export function DropZoneStep({ accept, onProbed }: DropZoneStepProps) {
   const assetError = useAppStore((state) => state.assetError);
   const reduceTransparency = useAppStore((state) => state.reduceTransparency);
 
-  const inputRef = useRef<HTMLInputElement>(null);
   const [dragActive, setDragActive] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
 
@@ -78,6 +78,18 @@ export function DropZoneStep({ accept, onProbed }: DropZoneStepProps) {
     },
     [accept, probeAsset],
   );
+
+  // 点击区域 → 原生文件选择框（拿真实本地绝对路径）
+  const handleBrowse = useCallback(async () => {
+    try {
+      const path = await pickMediaFile();
+      if (path !== null) {
+        handlePath(path);
+      }
+    } catch {
+      setHint("无法打开文件选择框，请直接拖拽文件到此处");
+    }
+  }, [handlePath]);
 
   // 原生拖放事件（Tauri v2 提供 paths）
   useEffect(() => {
@@ -162,11 +174,13 @@ export function DropZoneStep({ accept, onProbed }: DropZoneStepProps) {
       <div
         role="button"
         tabIndex={0}
-        onClick={() => inputRef.current?.click()}
+        onClick={() => {
+          void handleBrowse();
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            inputRef.current?.click();
+            void handleBrowse();
           }
         }}
         className={cn(
@@ -201,18 +215,6 @@ export function DropZoneStep({ accept, onProbed }: DropZoneStepProps) {
           </>
         )}
       </div>
-
-      <input
-        ref={inputRef}
-        type="file"
-        className="hidden"
-        accept={extensionsFor(accept)
-          .map((ext) => `.${ext}`)
-          .join(",")}
-        onChange={() => {
-          setHint("浏览器文件选择无法获取本地路径，请直接拖拽文件到此处");
-        }}
-      />
 
       {hint !== null && (
         <p className="mt-3 text-sm text-amber-600 dark:text-amber-400">{hint}</p>

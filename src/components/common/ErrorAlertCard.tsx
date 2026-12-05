@@ -86,6 +86,8 @@ export function ErrorAlertCard(props: ErrorAlertCardProps): ReactNode {
   const showRetry = view.canRetry && onRetry !== undefined;
   const showSettings = view.showSettingsEntry && onOpenSettings !== undefined;
   const showDismiss = onDismiss !== undefined;
+  // 无底层上下文时（如前端合成的领域错误）不渲染空的「排障详情」折叠区
+  const hasDetail = detailText.trim() !== "";
 
   return (
     <section className="flex flex-col gap-3 rounded-xl border border-red-300 bg-card p-5 dark:border-red-800">
@@ -104,48 +106,50 @@ export function ErrorAlertCard(props: ErrorAlertCardProps): ReactNode {
 
       <p className="text-sm text-foreground">{view.guidance}</p>
 
-      <div className="flex flex-col gap-2">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => {
-            setExpanded((value) => !value);
-          }}
-          className="inline-flex w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-        >
-          {expanded ? (
-            <ChevronUp aria-hidden="true" className="size-3.5" />
-          ) : (
-            <ChevronDown aria-hidden="true" className="size-3.5" />
-          )}
-          {expanded ? "收起排障详情" : "查看排障详情"}
-        </button>
+      {hasDetail && (
+        <div className="flex flex-col gap-2">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => {
+              setExpanded((value) => !value);
+            }}
+            className="inline-flex w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+          >
+            {expanded ? (
+              <ChevronUp aria-hidden="true" className="size-3.5" />
+            ) : (
+              <ChevronDown aria-hidden="true" className="size-3.5" />
+            )}
+            {expanded ? "收起排障详情" : "查看排障详情"}
+          </button>
 
-        {expanded && (
-          <div className="flex flex-col gap-2">
-            <pre className="whitespace-pre-wrap break-all rounded-md border border-border bg-muted/40 p-3 font-mono text-xs leading-5 text-foreground select-text">
-              {detailText}
-            </pre>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  void handleCopy();
-                }}
-                className="inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-xs text-foreground hover:border-primary/60"
-              >
-                <Copy aria-hidden="true" className="size-3.5" />
-                {copyState === "copied" ? "已复制" : "复制排障详情"}
-              </button>
-              {copyState === "failed" && (
-                <span className="text-xs text-amber-600 dark:text-amber-400">
-                  自动复制失败，请手动选中上方文本复制
-                </span>
-              )}
+          {expanded && (
+            <div className="flex flex-col gap-2">
+              <pre className="whitespace-pre-wrap break-all rounded-md border border-border bg-muted/40 p-3 font-mono text-xs leading-5 text-foreground select-text">
+                {detailText}
+              </pre>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleCopy();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-xs text-foreground hover:border-primary/60"
+                >
+                  <Copy aria-hidden="true" className="size-3.5" />
+                  {copyState === "copied" ? "已复制" : "复制排障详情"}
+                </button>
+                {copyState === "failed" && (
+                  <span className="text-xs text-amber-600 dark:text-amber-400">
+                    自动复制失败，请手动选中上方文本复制
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       {(showRetry || showSettings || showDismiss) && (
         <div className="flex flex-wrap justify-end gap-2">

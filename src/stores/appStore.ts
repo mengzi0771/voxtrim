@@ -157,6 +157,8 @@ interface AppState {
   cutDetecting: boolean;
   /** 气口检测失败的用户可读文案；成功后清空。 */
   cutDetectError: string | null;
+  /** 气口检测失败是否可重试（取自 `AppError.retryable`，无音轨等硬约束为 false）。 */
+  cutDetectRetryable: boolean;
 
   /* ------------------------------- 任务切片 ------------------------------- */
   /** 当前运行中任务的 `jobId`。 */
@@ -271,6 +273,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   cutSegments: [],
   cutDetecting: false,
   cutDetectError: null,
+  cutDetectRetryable: true,
 
   jobId: null,
   jobProgress: null,
@@ -367,6 +370,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         assetError: null,
         cutSegments: [],
         cutDetectError: null,
+        cutDetectRetryable: true,
         jobResult: null,
         jobError: null,
         jobProgress: null,
@@ -386,6 +390,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         asset: null,
         cutSegments: [],
         cutDetectError: null,
+        cutDetectRetryable: true,
         jobPhase: "idle",
         deliverStep: false,
       });
@@ -397,6 +402,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         asset: null,
         cutSegments: [],
         cutDetectError: null,
+        cutDetectRetryable: true,
         jobPhase: "idle",
         deliverStep: false,
       });
@@ -410,13 +416,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (asset === null) {
       return;
     }
-    set({ cutDetecting: true, cutDetectError: null });
+    set({ cutDetecting: true, cutDetectError: null, cutDetectRetryable: true });
     try {
       const segments = await detectVadSegments(asset.id, config);
-      set({ cutSegments: segments, cutDetecting: false, cutDetectError: null });
+      set({
+        cutSegments: segments,
+        cutDetecting: false,
+        cutDetectError: null,
+        cutDetectRetryable: true,
+      });
     } catch (error) {
       console.warn("气口检测失败", error);
-      set({ cutDetecting: false, cutDetectError: toErrorMessage(error) });
+      set({
+        cutDetecting: false,
+        cutDetectError: toErrorMessage(error),
+        cutDetectRetryable: isAppError(error) ? error.retryable : false,
+      });
     }
   },
 

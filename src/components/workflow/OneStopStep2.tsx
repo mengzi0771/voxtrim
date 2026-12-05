@@ -57,6 +57,7 @@ export function OneStopStep2(): JSX.Element | null {
   const cutSegments = useAppStore((state) => state.cutSegments);
   const cutDetecting = useAppStore((state) => state.cutDetecting);
   const cutDetectError = useAppStore((state) => state.cutDetectError);
+  const cutDetectRetryable = useAppStore((state) => state.cutDetectRetryable);
   const detectCutSegments = useAppStore((state) => state.detectCutSegments);
   const toggleSegmentKeep = useAppStore((state) => state.toggleSegmentKeep);
   const restoreAllSegments = useAppStore((state) => state.restoreAllSegments);
@@ -148,6 +149,7 @@ export function OneStopStep2(): JSX.Element | null {
         assetId={asset.id}
         detecting={cutDetecting}
         error={cutDetectError}
+        errorRetryable={cutDetectRetryable}
         onDetect={detectCutSegments}
         onToggleKeep={toggleSegmentKeep}
         onRestoreAll={restoreAllSegments}

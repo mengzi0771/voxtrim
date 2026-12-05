@@ -138,6 +138,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::set_remote_api_key,
             commands::reveal_in_folder,
             commands::pick_output_dir,
+            commands::pick_media_file,
         ])
         .run(tauri::generate_context!())
 }

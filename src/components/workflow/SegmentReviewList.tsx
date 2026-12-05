@@ -65,6 +65,11 @@ interface SegmentReviewListProps {
   detecting: boolean;
   /** 检测失败的用户可读文案；`null` 表示无错误。 */
   error: string | null;
+  /**
+   * 检测失败是否可重试（取自 `AppError.retryable`）。
+   * 无音轨等硬约束为 `false`，此时不渲染「重试」按钮。默认 `true`。
+   */
+  errorRetryable?: boolean;
   /** 以指定保守度重新检测（保守度切换与错误重试共用）。 */
   onDetect: (config: CutDetectConfig) => void;
   /** 翻转单个片段的保留/删除状态。 */
@@ -78,6 +83,7 @@ export function SegmentReviewList({
   assetId,
   detecting,
   error,
+  errorRetryable = true,
   onDetect,
   onToggleKeep,
   onRestoreAll,
@@ -156,16 +162,18 @@ export function SegmentReviewList({
         // 错误提示为纯实底，无 backdrop-filter
         <div className="flex flex-col gap-3 rounded-lg border border-red-500/40 bg-background p-4">
           <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-          <button
-            type="button"
-            onClick={() =>
-              onDetect({ ...DEFAULT_CUT_CONFIG, conservatism: conservatism })
-            }
-            className="inline-flex w-fit items-center gap-1.5 rounded-md border border-red-500/40 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20"
-          >
-            <RotateCcw aria-hidden="true" className="size-3.5" />
-            重试
-          </button>
+          {errorRetryable && (
+            <button
+              type="button"
+              onClick={() =>
+                onDetect({ ...DEFAULT_CUT_CONFIG, conservatism: conservatism })
+              }
+              className="inline-flex w-fit items-center gap-1.5 rounded-md border border-red-500/40 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20"
+            >
+              <RotateCcw aria-hidden="true" className="size-3.5" />
+              重试
+            </button>
+          )}
         </div>
       ) : segments.length === 0 ? (
         <p className="py-6 text-sm text-muted-foreground">

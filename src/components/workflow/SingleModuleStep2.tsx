@@ -13,7 +13,8 @@ import { toMediaSrc } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 import { cn } from "@/lib/utils";
 import { SegmentReviewList } from "@/components/workflow/SegmentReviewList";
-import type { AsrEngineKind, SubtitleStyleId } from "@/types/ipc";
+import { ErrorAlertCard } from "@/components/common/ErrorAlertCard";
+import type { AppError, AsrEngineKind, SubtitleStyleId } from "@/types/ipc";
 
 type SingleModuleWorkflow = "cut" | "subtitle" | "compress";
 
@@ -54,6 +55,7 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
   const cutSegments = useAppStore((state) => state.cutSegments);
   const cutDetecting = useAppStore((state) => state.cutDetecting);
   const cutDetectError = useAppStore((state) => state.cutDetectError);
+  const cutDetectRetryable = useAppStore((state) => state.cutDetectRetryable);
   const detectCutSegments = useAppStore((state) => state.detectCutSegments);
   const toggleSegmentKeep = useAppStore((state) => state.toggleSegmentKeep);
   const restoreAllSegments = useAppStore((state) => state.restoreAllSegments);
@@ -85,6 +87,17 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
   if (asset === null) {
     return null;
   }
+
+  // 字幕提取必须有音轨：视频且无音轨时在 Step 2 直接给出不可重试的错误卡，
+  // 避免用户一路点到「开始任务」才被同步失败吞掉（后端 start_job 会 reject）。
+  const subtitleNoAudio =
+    workflow === "subtitle" && asset.kind !== "audio" && asset.audioCodec === null;
+  const noAudioError: AppError = {
+    code: "MEDIA_NO_AUDIO_STREAM",
+    userMessage: "该文件不含音频轨道，无法提取字幕。",
+    detail: "",
+    retryable: false,
+  };
 
   return (
     <div className="container mx-auto max-w-3xl px-6 py-8">
@@ -130,10 +143,22 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
           assetId={asset.id}
           detecting={cutDetecting}
           error={cutDetectError}
+          errorRetryable={cutDetectRetryable}
           onDetect={detectCutSegments}
           onToggleKeep={toggleSegmentKeep}
           onRestoreAll={restoreAllSegments}
         />
+      )}
+
+      {subtitleNoAudio && (
+        <div className="mb-6">
+          <ErrorAlertCard
+            error={noAudioError}
+            onDismiss={() => {
+              void clearAsset();
+            }}
+          />
+        </div>
       )}
 
       {workflow === "subtitle" && (
@@ -293,7 +318,8 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
         <button
           type="button"
           onClick={beginDelivery}
-          className="rounded-lg bg-primary px-5 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+          disabled={subtitleNoAudio}
+          className="rounded-lg bg-primary px-5 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
         >
           下一步
         </button>

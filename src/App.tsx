@@ -288,7 +288,7 @@ function App() {
     if (asset === null) {
       return (
         <DropZoneStep
-          accept={activeSingle === "subtitle" ? "both" : "video"}
+          accept={activeSingle === "compress" ? "video" : "both"}
         />
       );
     }

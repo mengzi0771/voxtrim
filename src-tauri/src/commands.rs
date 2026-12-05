@@ -295,6 +295,51 @@ pub async fn pick_output_dir(app: AppHandle) -> Result<Option<String>, AppError>
     }
 }
 
+/// 打开原生文件选择框，返回用户选定的媒体文件绝对路径（取消时为 `None`）。
+///
+/// 与 `pick_folder` 一样经 `run_on_main_thread` 派发，严禁在 async fn 中直接调用
+/// 阻塞式 dialog 接口。前端点选文件必须走此命令拿到真实本地路径（浏览器的
+/// `<input type="file">` 只能拿到伪造路径，无法传给 Rust 探测）。
+///
+/// # Errors
+///
+/// 文件选择框无法打开，或选择结果无法转换为本地文件路径 → [`ErrorCode::InternalIoError`]。
+#[tauri::command]
+pub async fn pick_media_file(app: AppHandle) -> Result<Option<String>, AppError> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter(
+            "媒体文件",
+            &["mp4", "mov", "m4v", "mkv", "webm", "mp3", "m4a", "wav"],
+        )
+        .pick_file(move |file_path| {
+            let _ = sender.send(file_path);
+        });
+
+    let picked = receiver.await.map_err(|_| {
+        AppError::with_message(
+            ErrorCode::InternalIoError,
+            "无法打开文件选择框",
+            "文件选择框回调通道意外关闭（事件循环已退出或主线程派发失败）。",
+        )
+    })?;
+
+    match picked {
+        None => Ok(None),
+        Some(file_path) => {
+            let path = file_path.into_path().map_err(|error| {
+                AppError::with_message(
+                    ErrorCode::InternalIoError,
+                    "无法打开文件选择框",
+                    format!("所选文件无法转换为本地文件路径：{error}"),
+                )
+            })?;
+            Ok(Some(path.to_string_lossy().into_owned()))
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 占位桩（M2 / M3 接入）
 // ---------------------------------------------------------------------------
@@ -627,15 +672,9 @@ async fn build_subtitle_deps(
 
     let ffmpeg = env_check::resolve_sidecar(app, BIN_FFMPEG)?;
 
-    // 字体目录缺失时按「核心组件缺失」处理，绝不静默回退系统字体。
-    let fonts_dir = resolve_resource(app, "fonts")
-        .filter(|dir| dir.is_dir())
-        .ok_or_else(|| {
-            AppError::new(
-                ErrorCode::EnvBinaryMissing,
-                "未能定位随包内置字体目录 fonts/，无法烧录硬字幕",
-            )
-        })?;
+    // 字体目录在解析阶段仅做「尽力定位」：是否必需取自「是否烧录硬字幕」，
+    // 绝不静默回退系统字体（真正烧录时由 subtitle / pipeline 强制校验，缺失即报错）。
+    let fonts_dir = resolve_fonts_dir(app);
 
     // 作业级守卫：远程转码与本地 CLI 都需要受管的子进程树强杀能力。
     let guard = Arc::new(crate::process_guard::TaskProcessGuard::new(
@@ -851,15 +890,9 @@ async fn build_pipeline_deps(
 
     let ffmpeg = env_check::resolve_sidecar(app, BIN_FFMPEG)?;
 
-    // 字体目录缺失时按「核心组件缺失」处理，绝不静默回退系统字体。
-    let fonts_dir = resolve_resource(app, "fonts")
-        .filter(|dir| dir.is_dir())
-        .ok_or_else(|| {
-            AppError::new(
-                ErrorCode::EnvBinaryMissing,
-                "未能定位随包内置字体目录 fonts/，无法烧录硬字幕",
-            )
-        })?;
+    // 字体目录在解析阶段仅做「尽力定位」：是否必需取自「是否烧录硬字幕」，
+    // 绝不静默回退系统字体（真正烧录时由 subtitle / pipeline 强制校验，缺失即报错）。
+    let fonts_dir = resolve_fonts_dir(app);
 
     let engine: Option<Arc<dyn AsrEngine>> = match request.subtitle.as_ref() {
         Some(config) => {
@@ -1152,4 +1185,26 @@ pub fn cold_start_scavenger(app: &AppHandle) -> usize {
 #[must_use]
 pub fn resolve_resource(app: &AppHandle, relative: &str) -> Option<std::path::PathBuf> {
     app.path().resolve(relative, BaseDirectory::Resource).ok()
+}
+
+/// 解析随包内置字体目录（`resources/fonts/`）。
+///
+/// 开发期优先 `CARGO_MANIFEST_DIR/resources/fonts`（`pnpm tauri dev` 与直接跑
+/// `target/debug/voxtrim.exe` 时 Tauri `BaseDirectory::Resource` 指向 `target/debug`，
+/// 该目录并无 `fonts/`）；生产期回退 Tauri Resource 下的 `fonts/`。
+///
+/// 注意：此处**不在解析阶段强制校验目录存在性**——字体是否必需只取决于「是否烧录
+/// 硬字幕」，由 `subtitle` / `pipeline` 在真正烧录时判定。避免「只要 SRT/TXT、
+/// 不烧录」也被字体缺失阻断。
+#[must_use]
+fn resolve_fonts_dir(app: &AppHandle) -> std::path::PathBuf {
+    if let Some(manifest_dir) = std::env::var_os("CARGO_MANIFEST_DIR") {
+        let dev = std::path::PathBuf::from(manifest_dir)
+            .join("resources")
+            .join("fonts");
+        if dev.is_dir() {
+            return dev;
+        }
+    }
+    resolve_resource(app, "fonts").unwrap_or_else(|| std::path::PathBuf::from("fonts"))
 }
