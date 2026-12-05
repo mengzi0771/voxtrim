@@ -21,8 +21,15 @@ import {
 } from "lucide-react";
 
 import { renderAuditionClip, toMediaSrc } from "@/lib/tauri";
+import { presentError } from "@/lib/errorMapper";
 import { cn } from "@/lib/utils";
-import type { CutConservatism, CutDetectConfig, CutSegment } from "@/types/ipc";
+import { InlineErrorNotice } from "@/components/common/InlineErrorNotice";
+import type {
+  AppError,
+  CutConservatism,
+  CutDetectConfig,
+  CutSegment,
+} from "@/types/ipc";
 
 const DEFAULT_CUT_CONFIG: CutDetectConfig = {
   conservatism: "balanced",
@@ -63,13 +70,8 @@ interface SegmentReviewListProps {
   assetId: string;
   /** 检测进行中。 */
   detecting: boolean;
-  /** 检测失败的用户可读文案；`null` 表示无错误。 */
-  error: string | null;
-  /**
-   * 检测失败是否可重试（取自 `AppError.retryable`）。
-   * 无音轨等硬约束为 `false`，此时不渲染「重试」按钮。默认 `true`。
-   */
-  errorRetryable?: boolean;
+  /** 检测失败的结构化错误；`null` 表示无错误。 */
+  error: AppError | null;
   /** 以指定保守度重新检测（保守度切换与错误重试共用）。 */
   onDetect: (config: CutDetectConfig) => void;
   /** 翻转单个片段的保留/删除状态。 */
@@ -83,7 +85,6 @@ export function SegmentReviewList({
   assetId,
   detecting,
   error,
-  errorRetryable = true,
   onDetect,
   onToggleKeep,
   onRestoreAll,
@@ -159,22 +160,15 @@ export function SegmentReviewList({
           正在识别气口…
         </div>
       ) : error !== null ? (
-        // 错误提示为纯实底，无 backdrop-filter
-        <div className="flex flex-col gap-3 rounded-lg border border-red-500/40 bg-background p-4">
-          <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-          {errorRetryable && (
-            <button
-              type="button"
-              onClick={() =>
-                onDetect({ ...DEFAULT_CUT_CONFIG, conservatism: conservatism })
-              }
-              className="inline-flex w-fit items-center gap-1.5 rounded-md border border-red-500/40 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20"
-            >
-              <RotateCcw aria-hidden="true" className="size-3.5" />
-              重试
-            </button>
-          )}
-        </div>
+        // 前置校验失败（如无音轨）：与「字幕提取」共用同一轻量提示条，文案取自错误码映射。
+        <InlineErrorNotice
+          message={presentError(error).guidance}
+          onRetry={
+            error.retryable
+              ? () => onDetect({ ...DEFAULT_CUT_CONFIG, conservatism })
+              : undefined
+          }
+        />
       ) : segments.length === 0 ? (
         <p className="py-6 text-sm text-muted-foreground">
           暂无片段，切换保守度可重新识别。

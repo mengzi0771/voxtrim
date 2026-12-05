@@ -11,9 +11,10 @@ import { useEffect, useRef } from "react";
 
 import { toMediaSrc } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
+import { presentError } from "@/lib/errorMapper";
 import { cn } from "@/lib/utils";
 import { SegmentReviewList } from "@/components/workflow/SegmentReviewList";
-import { ErrorAlertCard } from "@/components/common/ErrorAlertCard";
+import { InlineErrorNotice } from "@/components/common/InlineErrorNotice";
 import type { AppError, AsrEngineKind, SubtitleStyleId } from "@/types/ipc";
 
 type SingleModuleWorkflow = "cut" | "subtitle" | "compress";
@@ -55,7 +56,6 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
   const cutSegments = useAppStore((state) => state.cutSegments);
   const cutDetecting = useAppStore((state) => state.cutDetecting);
   const cutDetectError = useAppStore((state) => state.cutDetectError);
-  const cutDetectRetryable = useAppStore((state) => state.cutDetectRetryable);
   const detectCutSegments = useAppStore((state) => state.detectCutSegments);
   const toggleSegmentKeep = useAppStore((state) => state.toggleSegmentKeep);
   const restoreAllSegments = useAppStore((state) => state.restoreAllSegments);
@@ -143,7 +143,6 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
           assetId={asset.id}
           detecting={cutDetecting}
           error={cutDetectError}
-          errorRetryable={cutDetectRetryable}
           onDetect={detectCutSegments}
           onToggleKeep={toggleSegmentKeep}
           onRestoreAll={restoreAllSegments}
@@ -152,12 +151,7 @@ export function SingleModuleStep2({ workflow }: SingleModuleStep2Props) {
 
       {subtitleNoAudio && (
         <div className="mb-6">
-          <ErrorAlertCard
-            error={noAudioError}
-            onDismiss={() => {
-              void clearAsset();
-            }}
-          />
+          <InlineErrorNotice message={presentError(noAudioError).guidance} />
         </div>
       )}
 
