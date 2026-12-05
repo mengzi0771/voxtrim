@@ -11,6 +11,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "check:compliance": "node scripts/check_license_compliance.mjs",
+    "check:compliance:selftest": "node scripts/check_license_compliance.mjs --self-test",
     "tauri": "tauri"
   },
   "dependencies": {

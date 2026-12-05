@@ -427,14 +427,28 @@ flowchart LR
 
 ## 6. M4：开源合规检查、低配兼容与打包收口
 
+### 6.0 Windows 环境与脚本备注（`M3-05` 联调沉淀，M4 开工前必读）
+
+* **直跑 debug 可执行文件的两条硬前提**（`pnpm tauri dev` 不涉及，以下仅针对手工启动 `src-tauri/target/debug/voxtrim.exe`）：
+  1. **必须注入 `CARGO_MANIFEST_DIR=<repo>/src-tauri`**。`env_check::dev_binary_path()` 与 `commands::resolve_fonts_dir()` 依赖该变量定位 `binaries/` 与 `resources/fonts/`；变量缺失时会回落生产路径判定并误报 5 项「环境自检缺失」。
+  2. **目录完整性级别必须为 Medium**。若仓库树（或某个祖先目录）带有 `Low Mandatory Level:(OI)(CI)(NW)` 标签，该标签会继承到 exe 与全部 sidecar，Windows 取「令牌默认 IL」与「可执行体标签」中较低者以 Low 启动；Low 进程受 MIC `NO_WRITE_UP` 限制，无法在 `%LOCALAPPDATA%` 下写盘，表现为建作业目录 `os error 5`、ffmpeg 写 WAV `Permission denied`（退出码 `-13`）、WebView2 在 `msedge.dll` 抛 `0x80000003`。
+     * 排查与修复：`icacls <dir>` 查看 `Mandatory Label`；`icacls <dir> /setintegritylevel "(OI)(CI)M"` 逐级修正，并对 `src-tauri/binaries/` 下四个 sidecar 二进制单独执行 `/setintegritylevel M`（继承常被 `Everyone:(DENY)(DC)` 之类 ACE 阻断，必要时先 `/grant`）。
+* **`scripts/check-e2e-cleanup.ps1` 的判定口径**：`media_io::asset_job_dir` 会在 `jobs/<asset_id>/` 复用**素材级**缓存（16k WAV 等），该目录只在**冷启动**由 `cold_start_scavenger` 清理，会话内存在属预期行为。脚本若把 `jobs/<asset_id>` 形态的目录判为残留会误报退出码 1，判定时须与「任务级残留」区分（或提供开关显式放行）。
+
 ### `M4-01` 零 GPL 残留构建检查脚本与许可证审计
-* **前置依赖**：`M3-04` 通过并提交。
+* **前置依赖**：`M3-04` 通过并提交（实际由 `M3-05` 收口）。
 * **目标与边界**：
   * 新增跨平台合规检查脚本（如 `scripts/check_license_compliance.mjs` 或 PowerShell/Shell 脚本，通过 `pnpm` 脚本触发）：
     1. 校验内置 `ffmpeg` 二进制执行 `-version` / `-codecs` / `-filters` 输出，确保**绝对不含** `--enable-gpl`、`--enable-nonfree`、`libx264`、`libx265`、`libfdk_aac`、`vidstab`，且必须包含 `libass`、`libopenh264`；
     2. 校验内置 OFL 中文字体文件存在于 `src-tauri/resources/fonts/`；
     3. 扫描 Rust（`Cargo.lock` / `cargo-metadata`）与 Node 依赖许可清单，确认无 GPL/AGPL 传染性直接/传递依赖。
   * 在 `package.json` 暴露 `pnpm check:compliance` 快捷命令（及可选 GitHub Actions CI 检查工作流 `.github/workflows/compliance.yml`）。
+* **判定口径（`M3-05` 沉淀，逐条写死防误报）**：
+  1. **GPL 开关必须匹配完整 token**：只认 `--enable-gpl` / `--enable-nonfree` 这一级开关本身，**严禁**裸子串匹配 `--enable-` 前缀，否则 `--disable-libx264` 之类禁用参数会被误判为违规。GPL 组件同理按 `--enable-<component>` 完整 token 匹配，而非在整段 `configuration` 文本里搜组件名。
+  2. **扫描 `-codecs` / `-filters` 输出前先剔除首部 `configuration:` 行**：该行回显的是构建参数（含大量 `--disable-*`），与真实编解码器/滤镜清单无关，混在一起必然误报。
+  3. **依赖许可按 SPDX 表达式判定**：遇 `OR` 表达式（如 `MIT OR GPL-3.0`）须**所有分支**均为 GPL/AGPL/SSPL 才判违规；含任一宽松分支即视为可用（该分支可被采用）。`AND` 表达式则任一分支为传染性许可即违规。
+  4. 工具链缺失（无 `ffmpeg`、无 `cargo`）默认记 `skip` 并告警，仅在 `--strict` 下视为失败。
+  5. 脚本须支持离线回归：从指定目录读取预捕获的 `version.txt` / `codecs.txt` / `filters.txt`，用于构造违规样本验证拦截与非零退出码（不得依赖真实二进制形态）。
 * **改动文件范围**（≤ 5 个文件）：
   * `scripts/check_license_compliance.mjs`
   * `package.json`
@@ -473,6 +487,12 @@ flowchart LR
 
 ### `M4-03` Release 打包配置与 GitHub 开源首版交付收口
 * **前置依赖**：`M4-02` 通过并提交。
+* **打包前置阻塞项（必须先决策，否则产物不可用）**：
+  1. **内置字体未入库**：`.gitignore` 当前排除 `src-tauri/resources/fonts/*.otf|*.ttf|*.ttc`，仅 `NotoSansSC-Bold.otf` 存在于本地工作区。干净克隆后 `bundle.resources` 声明的 `resources/fonts/*` 会为空，硬字幕烧录将因找不到字体失败（`libass` 无字体回落，中文直接出方块）。
+     * 二选一决策：**(a) 构建期拉取 + SHA256 校验**（与 `models` 下载器同思路，新增字体下载步骤，仓库保持轻量）；**(b) 放行 OFL 字体入库**（`.gitignore` 增加 `!src-tauri/resources/fonts/NotoSansSC-Bold.otf` 与 `OFL.txt`，单文件约 8 MB，最省事且离线可构建）。
+     * 无论哪种，都必须同时提交字体的 `OFL.txt` 与来源/版本说明，满足 OFL 分发要求。
+  2. **`sherpa-onnx-whisper-small` 三个文件缺内置 SHA256**：`small-encoder.int8.onnx` / `small-decoder.int8.onnx` / `small-tokens.txt` 在 `MODEL_MANIFEST` 中 `sha256: None`，当前走「跳过校验 + warn」。开源首版前必须补齐真实校验值（违反 AGENTS.md §5.5「SHA256 完整性校验」红线），或将该模型从默认清单降级为实验性可选。
+  3. **`src-tauri/binaries/` 四个 sidecar 同样被 `.gitignore` 拦截**：发布包依赖 `bundle.externalBin` 从本地放置的文件取件，须在 README 明确「首次构建前从何处获取、如何校验」，否则外部贡献者无法构建。
 * **目标与边界**：
   * 完善 `src-tauri/tauri.conf.json` 生产捆绑配置：`bundle.externalBin` 声明 `binaries/ffmpeg`、`binaries/ffprobe`、`binaries/sherpa-onnx-vad`、`binaries/sherpa-onnx-offline`；`bundle.resources` 声明 `resources/fonts/*`。
   * 补齐开源首版必备仓库文档：

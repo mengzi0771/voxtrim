@@ -69,3 +69,7 @@ coverage/
 *.lcov
 playwright-report/
 test-results/
+
+# 本地 Agent 协作记忆目录（不入库）
+.workbuddy-ai/
+
