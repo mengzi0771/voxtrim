@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "check:compliance": "node scripts/check_license_compliance.mjs",
     "check:compliance:selftest": "node scripts/check_license_compliance.mjs --self-test",
+    "check:compliance:regression": "node scripts/check_compliance_regression.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
