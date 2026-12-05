@@ -258,6 +258,38 @@ pub fn mirror_url(mirror: Option<&str>, spec: &ModelSpec, file: &ModelFile) -> O
     ))
 }
 
+/// 未配置镜像时的内置兜底镜像前缀（仅在主源实测失败后启用）。
+pub const DEFAULT_FALLBACK_MIRROR: &str = "https://hf-mirror.com";
+
+/// 按优先级构造单个文件的候选下载地址。
+///
+/// * 已配置镜像 → `[镜像, 主源]`；
+/// * 未配置镜像 → `[主源, 内置兜底镜像]`。
+///
+/// 结果去重，且至少包含 1 项。
+#[must_use]
+pub fn candidate_urls(spec: &ModelSpec, file: &ModelFile, mirror: Option<&str>) -> Vec<String> {
+    let primary = primary_url(spec, file);
+    let custom = mirror_url(mirror, spec, file);
+    let fallback = mirror_url(Some(DEFAULT_FALLBACK_MIRROR), spec, file);
+
+    let mut urls: Vec<String> = Vec::with_capacity(2);
+    match custom {
+        Some(url) => {
+            urls.push(url);
+            urls.push(primary);
+        }
+        None => {
+            urls.push(primary);
+            if let Some(url) = fallback {
+                urls.push(url);
+            }
+        }
+    }
+    urls.dedup();
+    urls
+}
+
 /// Range 请求头值：`bytes=<start>-`；`start == 0` 时返回 `None`（整文件 GET，不带 Range）。
 #[must_use]
 pub fn range_header(start: u64) -> Option<String> {
@@ -387,35 +419,54 @@ pub async fn download_model(
             Err(_) => 0,
         };
 
-        let target_url = mirror_url(mirror, spec, file).unwrap_or_else(|| primary_url(spec, file));
-        let host = host_of(&target_url);
+        let candidates = candidate_urls(spec, file, mirror);
+        let mut picked: Option<(reqwest::Response, u64, String)> = None;
+        let mut last_failure = String::new();
 
-        let mut request = client.get(&target_url);
-        if let Some(range) = range_header(start) {
-            request = request.header(reqwest::header::RANGE, range);
+        for (index, target_url) in candidates.iter().enumerate() {
+            let host = host_of(target_url);
+            let mut request = client.get(target_url);
+            if let Some(range) = range_header(start) {
+                request = request.header(reqwest::header::RANGE, range);
+            }
+
+            match request.send().await {
+                Ok(response) => {
+                    let status = response.status();
+                    if status.is_success() {
+                        let resume_from = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                            start
+                        } else {
+                            0
+                        };
+                        picked = Some((response, resume_from, host));
+                        break;
+                    }
+                    last_failure = format!("主机 {host} 返回状态码 {}", status.as_u16());
+                }
+                Err(_) => {
+                    last_failure = format!("主机 {host} 网络异常");
+                }
+            }
+
+            tracing::warn!(
+                model_id = spec.id,
+                file = file.name,
+                attempt = index + 1,
+                total = candidates.len(),
+                detail = %last_failure,
+                "模型下载源不可用，尝试下一个源"
+            );
         }
-        let mut response = match request.send().await {
-            Ok(response) => response,
-            Err(_) => {
+
+        let (mut response, resume_from, host) = match picked {
+            Some(parts) => parts,
+            None => {
                 return Err(download_failed(format!(
-                    "模型下载请求失败：主机 {host} 网络异常"
+                    "模型下载失败：{} 个下载源均不可用（最后一次：{last_failure}）",
+                    candidates.len()
                 )))
             }
-        };
-
-        let status = response.status();
-        if !status.is_success() {
-            return Err(download_failed(format!(
-                "模型下载失败：主机 {host} 返回状态码 {}",
-                status.as_u16()
-            )));
-        }
-
-        // 仅当服务端确认 206（部分内容）才视为续传成功；否则从 0 截断重下。
-        let resume_from = if status == reqwest::StatusCode::PARTIAL_CONTENT {
-            start
-        } else {
-            0
         };
 
         let opened = if resume_from > 0 {
@@ -745,6 +796,85 @@ mod tests {
     fn range_header_formats_open_ended_range() {
         assert_eq!(range_header(1), Some("bytes=1-".to_string()));
         assert_eq!(range_header(1024), Some("bytes=1024-".to_string()));
+    }
+
+    #[test]
+    fn candidate_urls_without_mirror_prefers_primary_then_fallback() {
+        let urls = candidate_urls(&TEST_SPEC, &TEST_FILE, None);
+        assert_eq!(urls.len(), 2, "未配置镜像时必须恰好有 2 个候选源：{urls:?}");
+        assert_eq!(
+            urls[0],
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/model.onnx"
+        );
+        assert_eq!(
+            urls[1],
+            "https://hf-mirror.com/org/repo/resolve/main/model.onnx"
+        );
+    }
+
+    #[test]
+    fn candidate_urls_with_mirror_prefers_custom_mirror_then_primary() {
+        let urls = candidate_urls(&TEST_SPEC, &TEST_FILE, Some("https://mirror.example.com/"));
+        assert_eq!(urls.len(), 2, "已配置镜像时必须恰好有 2 个候选源：{urls:?}");
+        assert_eq!(
+            urls[0],
+            "https://mirror.example.com/org/repo/resolve/main/model.onnx"
+        );
+        assert_eq!(
+            urls[1],
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/model.onnx"
+        );
+        assert!(
+            !urls.iter().any(|url| url.contains(DEFAULT_FALLBACK_MIRROR)),
+            "已配置镜像时不得再混入内置兜底镜像：{urls:?}"
+        );
+    }
+
+    #[test]
+    fn candidate_urls_carries_url_name_for_both_entries() {
+        const SILERO_SPEC: ModelSpec = ModelSpec {
+            id: "silero-vad-v5",
+            display_name: "Silero VAD v5",
+            source: ModelSource::Github,
+            github_tag: "asr-models",
+            hf_repo: "csukuangfj/vad",
+            url_name: Some("silero_vad_v5.onnx"),
+            files: &[ModelFile {
+                name: "silero_vad.onnx",
+                bytes: 2_313_101,
+                sha256: None,
+            }],
+        };
+        let urls = candidate_urls(&SILERO_SPEC, &SILERO_SPEC.files[0], None);
+        assert_eq!(urls.len(), 2, "未配置镜像时必须恰好有 2 个候选源：{urls:?}");
+        for url in &urls {
+            assert!(
+                url.ends_with("/silero_vad_v5.onnx"),
+                "候选源必须使用远端文件名 url_name：{url}"
+            );
+        }
+        assert_ne!(urls[0], urls[1], "主源与兜底镜像不得相同：{urls:?}");
+    }
+
+    #[test]
+    fn candidate_urls_without_mirror_never_duplicates_entries() {
+        for spec in MODEL_MANIFEST {
+            let urls = candidate_urls(spec, &spec.files[0], None);
+            assert_eq!(
+                urls.len(),
+                2,
+                "模型 {} 未配置镜像时必须恰好有 2 个候选源：{urls:?}",
+                spec.id
+            );
+            assert_ne!(urls[0], urls[1], "模型 {} 的候选源不得重复：{urls:?}", spec.id);
+        }
+    }
+
+    #[test]
+    fn candidate_urls_blank_mirror_falls_back_to_primary_and_default() {
+        let from_blank = candidate_urls(&TEST_SPEC, &TEST_FILE, Some("   "));
+        let from_none = candidate_urls(&TEST_SPEC, &TEST_FILE, None);
+        assert_eq!(from_blank, from_none, "纯空白镜像必须等同未配置镜像");
     }
 
     #[test]

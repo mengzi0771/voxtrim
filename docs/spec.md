@@ -353,6 +353,7 @@ pub trait AsrEngine: Send + Sync {
   * `sherpa-onnx-sense-voice-...-int8` 与 `sherpa-onnx-whisper-small` 主源为 HuggingFace 单文件（`csukuangfj/*` 命名空间）；GitHub Releases 仅提供 `.tar.bz2` 打包件，**不作为下载器的单文件主源**。
   * 镜像源语义统一为「替换 host 前缀，保留 `<hf_repo>/resolve/main/<远端文件名>` 路径」，故 `hf-mirror.com` 前缀对上述三种模型**全部适用**。
   * 三个模型的全部文件**均内置 SHA256**，不再有"暂未内置校验值仅告警跳过"的例外。
+  * 下载器按候选顺序取件：已配置镜像时 `[自定义镜像 → 主源]`；未配置镜像时 `[主源 → 内置兜底镜像 https://hf-mirror.com]`。仅当网络异常或返回非 2xx 时切换到下一个源；**尺寸或 SHA256 校验失败一律终止并报错，不换源重试**。HTTP 客户端连接超时为 15 秒，不设整请求超时（避免打断大模型下载）。
 
 ---
 

@@ -1010,7 +1010,10 @@ pub async fn download_model(
         }
     };
 
-    let client = match reqwest::Client::builder().build() {
+    let client = match reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+    {
         Ok(client) => client,
         Err(error) => {
             registry.remove(&model_id);
