@@ -31,6 +31,7 @@ pub mod domain;
 pub mod env_check;
 pub mod ffmpeg_runner;
 pub mod error;
+pub mod logging;
 pub mod media_io;
 pub mod models;
 pub mod pipeline;
@@ -39,21 +40,6 @@ pub mod secrets;
 pub mod subtitle;
 pub mod task_runner;
 pub mod vad_cut;
-
-/// 初始化结构化日志（`fmt` 输出到 stderr）。
-///
-/// v1 仅需最小可用日志；正式滚动文件日志（`app_log_dir`、单文件 5 MB 保留 3 份）
-/// 留待 `M3` 补齐。重复初始化失败（如测试环境已设置全局订阅者）时静默忽略。
-fn init_tracing() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-
-    // 已存在全局订阅者时 `try_init` 返回 Err，此处无需处理
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .try_init();
-}
 
 /// 构建并运行 Tauri 应用容器。
 ///
@@ -65,13 +51,13 @@ fn init_tracing() {
 /// [`tauri::Error`]。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> Result<(), tauri::Error> {
-    init_tracing();
-
     tauri::Builder::default()
         // 原生目录选择框插件（`M2-06a`）：提供 `DialogExt` 与 `pick_output_dir` 底座。
         // 必须位于 `.setup` 之前完成插件初始化并托管 `Dialog` 状态。
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // 日志初始化：优先写 app_log_dir（滚动 + 脱敏），失败静默降级为 stderr。
+            let log_path = logging::init(app.handle());
             // 冷启动清道夫：无条件清空 app_cache_dir/jobs/ 下的历史残留。
             // 清理失败仅告警，绝不阻断启动。
             let removed = commands::cold_start_scavenger(app.handle());
@@ -83,7 +69,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(Arc::new(vad_cut::MediaRegistry::new()));
             // 模型下载取消注册表：`modelId -> CancellationToken`（M3-03a）。
             app.manage(Arc::new(models::ModelDownloads::new()));
-            tracing::info!(removed, "VoxTrim 启动初始化完成");
+            tracing::info!(removed, log = ?log_path, "VoxTrim 启动初始化完成");
             Ok(())
         })
         .on_window_event(|window, event| {
