@@ -515,6 +515,40 @@ flowchart LR
   * `pnpm tauri build`
 * **Git 存档节点**：`chore(release): configure Tauri bundle resources, MIT notices and v1.0 release build (M4-03)`
 
+### 6.1 M4 收口记录（`M4-01` ~ `M4-03` 已完成）
+
+* **状态**：三项全部闭环，v1.0 发布产物已构建并通过真实安装实测。
+* **提交索引**：
+  * `M4-01`：`a5113cf`（反向用例回归固化）、`a2e624e`（OFL 字体入库）
+  * `M4-02`：`6fb6659`（`is_fatal_attempt` 纯函数 + 4 单测）、`c8eeac6`（抑制子进程控制台窗口闪现）
+  * `M4-03`：`f477643`（三模型 SHA256 补齐）、`a49b72c`（主源失败降级镜像 + 连接超时）、
+    `6f97d06`（`bundle` sidecars/resources 与 sidecar 解析修正）、
+    `651aa2d`（README / LICENSE / THIRD_PARTY_NOTICES）、
+    `bdc1e51`（`app_log_dir` 滚动日志）、`529e83d`（identifier 改为 `com.voxtrim.desktop`）
+* **验收证据**：
+  * `pnpm check:compliance` exit 0（Rust 459/459、Node 18/18）；`--self-test` 17/17；
+    `check:compliance:regression` 2/2
+  * `cargo test` 320 passed / 0 failed；`cargo clippy --all-targets -- -D warnings` exit 0
+  * 产物：`bundle\nsis\VoxTrim_0.1.0_x64-setup.exe`（101,496,880 B，`BUNDLEID=com.voxtrim.desktop`）、
+    `bundle\msi\VoxTrim_0.1.0_x64_en-US.msi`
+  * 安装实测：装至 `%LOCALAPPDATA%\VoxTrim`（per-user，向导不询问安装范围），注册表 `VoxTrim 0.1.0`
+    可查，桌面与开始菜单快捷方式均生成；`onnxruntime.dll` 与四个 sidecar 同目录落位；
+    `fonts\NotoSansSC-Bold.otf` 与 `OFL.txt`、`SOURCE.md` 落位；数据目录
+    `%APPDATA%\com.voxtrim.desktop` 与 `%LOCALAPPDATA%\com.voxtrim.desktop` 正确建立
+  * 本机无全局 `ffmpeg` / `ffprobe`（实测 not found）下端到端出片成功
+* **v1.0 发布后待办（已知缺陷，不阻塞首发）**：
+  1. **零时长静音卡片**：`vad_cut.rs` 补全连续序列时会为首段语音前约 40 ms 的静音单独出卡，
+     前端 `formatTimecode` 按 `Math.floor(ms / 100)` 显示成 `00:00.0–00:00.0`。修法为把短于阈值的
+     静音并入相邻语音段，需配 2 个定向单测；涉及片段连续性与既有时间戳断言，故不列入首发改动。
+  2. **卸载器「删除应用数据」默认态存疑**：实测卸载后 `%APPDATA%` / `%LOCALAPPDATA%` 下标识目录
+     被整体删除（含约 242 MB 模型），与「默认保留」的预期不符；`installer.nsi` 中该状态仅在命令行
+     带 `/DELETEAPPDATA` 时置 1，成因未查清。当前仅在 `README.md` 做文档警示，未改 NSIS 配置。
+  3. **硬件编码器真实报错回退未实测**：`is_fatal_attempt` 的决策逻辑有单测覆盖，但 `h264_mf`
+     在 Windows 恒可用，无法在不改生产代码的前提下注入失败（受 `AGENTS.md` §1.3 约束）。
+  4. **macOS 打包路径未验证**：`onnxruntime.dylib` 未随包声明，`pnpm tauri build` 仅在 Windows 验证过。
+  5. **CI 合规工作流未落地**：`M4-01` 可选项 `.github/workflows/compliance.yml` 未创建，
+     因当前无远端仓库（`git remote -v` 为空）。
+
 ---
 
 ## 7. v1.0 交付总验收对照表（Definition of Done）
