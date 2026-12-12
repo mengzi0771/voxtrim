@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     VoxTrim 端到端验收「残留自检」脚本（只读观测）。
 
@@ -14,7 +14,7 @@
         pwsh -File scripts/check-e2e-cleanup.ps1
 
         # 显式指定缓存根并追加输出目录扫描
-        pwsh -File scripts/check-e2e-cleanup.ps1 -CacheRoot "%LOCALAPPDATA%\com.voxtrim.app\cache" -OutputDir "D:\out","E:\export"
+        pwsh -File scripts/check-e2e-cleanup.ps1 -CacheRoot "%LOCALAPPDATA%\com.voxtrim.desktop\cache" -OutputDir "D:\out","E:\export"
 
     退出码：0 = 干净；1 = 发现残留；2 = 参数错误。
 #>
@@ -32,8 +32,23 @@ param(
     )
 )
 
-# Tauri v2 在 Windows 上的 app_cache_dir 为 %LOCALAPPDATA%\<identifier>\cache
-$AppIdentifier = "com.voxtrim.app"
+# Tauri v2 在 Windows 上的 app_cache_dir 为 %LOCALAPPDATA%\<identifier>\cache。
+# 标识唯一真值来自 src-tauri/tauri.conf.json，此处不再硬编码，避免改标识后自检恒报「干净」。
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+$ConfPath = Join-Path $RepoRoot "src-tauri\tauri.conf.json"
+$AppIdentifier = $null
+if (Test-Path -LiteralPath $ConfPath -PathType Leaf) {
+    try {
+        $AppIdentifier = (Get-Content -LiteralPath $ConfPath -Raw | ConvertFrom-Json).identifier
+    } catch {
+        Write-Error "无法解析 $ConfPath：$($_.Exception.Message)"
+        exit 2
+    }
+}
+if ([string]::IsNullOrWhiteSpace($AppIdentifier)) {
+    Write-Error "无法从 $ConfPath 读取 identifier，请用 -CacheRoot 显式指定缓存目录。"
+    exit 2
+}
 
 # ---------------------------------------------------------------------------
 # 参数归一与校验

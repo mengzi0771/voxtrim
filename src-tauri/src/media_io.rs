@@ -1983,7 +1983,7 @@ mod tests {
 
     #[test]
     fn asset_job_dir_stays_under_jobs_root() {
-        let cache = Path::new("C:/Users/demo/AppData/Local/com.voxtrim.app/cache");
+        let cache = Path::new("C:/Users/demo/AppData/Local/com.voxtrim.desktop/cache");
         let jobs = jobs_root(cache);
         let id = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
 
