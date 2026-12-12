@@ -2,7 +2,7 @@
 //!
 //! 严格对齐 `docs/spec.md` 第 7.2 节：
 //! 外部 Whisper API Key 唯一存储于
-//! `keyring::Entry::new("com.voxtrim.app", "remote_whisper_api_key")`
+//! `keyring::Entry::new("com.voxtrim.desktop", "remote_whisper_api_key")`
 //! （Windows Credential Manager / macOS Keychain），**严禁**明文落盘。
 //!
 //! 依赖方向：`secrets -> error`（单向）。本模块直接复用
@@ -15,8 +15,8 @@ use keyring::Entry;
 use crate::config_store::AppSettings;
 use crate::error::{sanitize_detail, AppError, ErrorCode};
 
-/// 系统凭据库中的服务名（与应用标识 `com.voxtrim.app` 保持一致）。
-pub const KEYRING_SERVICE: &str = "com.voxtrim.app";
+/// 系统凭据库中的服务名（与应用标识 `com.voxtrim.desktop` 保持一致）。
+pub const KEYRING_SERVICE: &str = "com.voxtrim.desktop";
 
 /// 系统凭据库中的账户名（外部 Whisper 兼容 API Key）。
 pub const REMOTE_API_KEY_ACCOUNT: &str = "remote_whisper_api_key";
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn keyring_constants_match_spec() {
-        assert_eq!(KEYRING_SERVICE, "com.voxtrim.app");
+        assert_eq!(KEYRING_SERVICE, "com.voxtrim.desktop");
         assert_eq!(REMOTE_API_KEY_ACCOUNT, "remote_whisper_api_key");
     }
 

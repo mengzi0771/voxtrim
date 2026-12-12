@@ -475,7 +475,7 @@ pub struct AppError {
 * **日志目录 (`app_log_dir`)**：滚动文本日志（仅记录脱敏后的 `AppError.detail` 与关键里程碑，单文件上限 5 MB 保留最近 3 份）。
 
 ### 7.2 密钥与日志脱敏红线
-* 外部 Whisper API Key 唯一存储于 `keyring::Entry::new("com.voxtrim.app", "remote_whisper_api_key")`。
+* 外部 Whisper API Key 唯一存储于 `keyring::Entry::new("com.voxtrim.desktop", "remote_whisper_api_key")`。
 * 日志器与 `AppError.detail` 构造器必须经过**脱敏过滤器**，自动屏蔽 `Bearer ...` / `sk-...` 等 Authorization Header 与密钥特征字符串。
 
 ---
