@@ -77,6 +77,17 @@ pnpm tauri build
 
 产物位于 `src-tauri/target/release/bundle/`（按 `bundle.targets: "all"` 与当前平台生成对应安装包）。
 
+### 卸载前请注意（Windows）
+
+卸载向导提供「删除应用数据」勾选项，**勾选后会递归删除**下列目录，其中包含已下载的本地模型
+（SenseVoice 约 230 MB、Whisper small 约 450 MB，删后需重新下载）：
+
+- `%APPDATA%\com.voxtrim.desktop\`（配置 `config.json` 与 `models\`）
+- `%LOCALAPPDATA%\com.voxtrim.desktop\`（`jobs\` 作业缓存与 `logs\` 日志）
+
+**保留模型的正确做法**：卸载时**取消勾选**「删除应用数据」；或在卸载前先把
+`%APPDATA%\com.voxtrim.desktop\models\` 整个目录复制到别处，装回后再拷回原位。
+
 ---
 
 ## 目录结构
