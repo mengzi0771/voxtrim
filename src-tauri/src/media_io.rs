@@ -865,6 +865,7 @@ async fn run_capture(
     failure_code: ErrorCode,
 ) -> Result<String, AppError> {
     let mut command = Command::new(binary);
+    crate::process_guard::hide_console(&mut command);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -906,6 +907,7 @@ async fn run_ffmpeg(
     on_progress: impl FnMut(f32),
 ) -> Result<(), AppError> {
     let mut command = Command::new(binary);
+    crate::process_guard::hide_console(&mut command);
     command
         .args(args)
         .stdin(Stdio::null())

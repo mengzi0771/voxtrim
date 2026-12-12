@@ -280,6 +280,7 @@ fn is_executable(path: &Path) -> bool {
 /// 屏蔽 stderr 可避免噪音污染与潜在的凭据泄露。
 async fn run_capture(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
     let mut command = Command::new(program);
+    crate::process_guard::hide_console(&mut command);
     command
         .args(args)
         .stdout(Stdio::piped())
@@ -301,6 +302,7 @@ async fn run_capture(program: &Path, args: &[&str], timeout: Duration) -> Option
 /// 探测指定硬件编码器是否可用（1 帧空流编码到 null 输出）。
 async fn probe_hw_encoder(ffmpeg: &Path, encoder: &str) -> bool {
     let mut command = Command::new(ffmpeg);
+    crate::process_guard::hide_console(&mut command);
     command
         .args([
             "-hide_banner",

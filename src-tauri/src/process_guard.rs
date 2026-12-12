@@ -150,6 +150,24 @@ pub struct TaskProcessGuard {
     inner: Mutex<GuardInner>,
 }
 
+/// 抑制 Windows 子进程的控制台窗口。
+///
+/// `ffmpeg` / `ffprobe` / `sherpa-onnx-*` 均为 console 子系统程序，从 GUI 进程
+/// 直接 spawn 时 Windows 会为其分配控制台；Windows 11 以 Windows Terminal 为默认
+/// 终端时，表现为「弹出一个终端窗口再秒关」。必须显式带 `CREATE_NO_WINDOW`。
+///
+/// 非 Windows 平台为空实现，保持各调用点无需 `#[cfg]` 分支。
+#[cfg(windows)]
+pub(crate) fn hide_console(command: &mut tokio::process::Command) {
+    /// `CREATE_NO_WINDOW`（`winbase.h`）。
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// 非 Windows 平台无控制台窗口概念，空实现。
+#[cfg(not(windows))]
+pub(crate) fn hide_console(_command: &mut tokio::process::Command) {}
+
 impl TaskProcessGuard {
     /// 创建归属于 `job_id` 的守卫。
     #[must_use]
@@ -216,6 +234,7 @@ impl TaskProcessGuard {
             ));
         }
 
+        hide_console(&mut command);
         command.kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
