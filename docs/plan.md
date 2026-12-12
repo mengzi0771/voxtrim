@@ -536,6 +536,9 @@ flowchart LR
     `fonts\NotoSansSC-Bold.otf` 与 `OFL.txt`、`SOURCE.md` 落位；数据目录
     `%APPDATA%\com.voxtrim.desktop` 与 `%LOCALAPPDATA%\com.voxtrim.desktop` 正确建立
   * 本机无全局 `ffmpeg` / `ffprobe`（实测 not found）下端到端出片成功
+  * **版本号**：发布前将 `tauri.conf.json` / `package.json` / `Cargo.toml` 三处版本由 `0.1.0`
+    提升至 `1.0.0` 并重新出包，产物更名为 `VoxTrim_1.0.0_x64-setup.exe` /
+    `VoxTrim_1.0.0_x64_en-US.msi`；上述安装实测基于 `0.1.0` 构建，两者代码差异仅为版本号字段。
 * **v1.0 发布后待办（已知缺陷，不阻塞首发）**：
   1. **零时长静音卡片**：`vad_cut.rs` 补全连续序列时会为首段语音前约 40 ms 的静音单独出卡，
      前端 `formatTimecode` 按 `Math.floor(ms / 100)` 显示成 `00:00.0–00:00.0`。修法为把短于阈值的

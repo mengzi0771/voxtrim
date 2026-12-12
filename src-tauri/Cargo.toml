@@ -1,6 +1,6 @@
 [package]
 name = "voxtrim"
-version = "0.1.0"
+version = "1.0.0"
 description = "VoxTrim —— 本地优先的口播视频切气口 / 字幕提取 / 视频瘦身桌面工具"
 authors = ["VoxTrim Contributors"]
 license = "MIT"
